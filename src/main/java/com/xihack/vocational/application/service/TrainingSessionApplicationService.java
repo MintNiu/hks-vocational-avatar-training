@@ -35,6 +35,7 @@ import java.util.Map;
 public class TrainingSessionApplicationService implements TrainingSessionUseCase {
 
     private static final BigDecimal MAX_MONITORING_PENALTY = BigDecimal.valueOf(20);
+    private static final int MAX_MESSAGE_LENGTH = 2000;
     private static final List<String> SCORE_DIMENSIONS = List.of(
             "requirement_understanding",
             "communication",
@@ -96,6 +97,7 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
      * @return 最新的数字人消息
      */
     public ConversationMessage sendMessage(SendTrainingMessageCommand command) {
+        String content = validateMessageContent(command.content());
         TrainingSession session = findSession(command.sessionId());
         if (!session.isActive()) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, "该实训已结束");
@@ -111,7 +113,7 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
                 session.getId(),
                 Speaker.USER,
                 inputType,
-                command.content(),
+                content,
                 LocalDateTime.now()
         );
         sessionRepository.saveMessage(userMessage);
@@ -120,7 +122,7 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
                 scenario.name(),
                 scenario.objective(),
                 sessionRepository.findMessages(session.getId()),
-                command.content()
+                content
         ));
         sessionRepository.saveMessage(new ConversationMessage(
                 null,
@@ -277,5 +279,22 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
         } catch (IllegalArgumentException exception) {
             throw new BusinessException(ErrorCode.INVALID_PARAMETER, "不支持的输入类型");
         }
+    }
+
+    /**
+     * 统一校验文本入口，避免空消息和超长内容进入模型，导致无意义调用或上下文膨胀。
+     */
+    private String validateMessageContent(String content) {
+        if (content == null || content.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_PARAMETER, "消息内容不能为空");
+        }
+        String normalized = content.strip();
+        if (normalized.length() > MAX_MESSAGE_LENGTH) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_PARAMETER,
+                    "消息内容不能超过" + MAX_MESSAGE_LENGTH + "个字符"
+            );
+        }
+        return normalized;
     }
 }

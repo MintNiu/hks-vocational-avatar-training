@@ -1,11 +1,17 @@
 package com.xihack.vocational.application.service;
 
 import com.xihack.vocational.application.command.CreateTrainingSessionCommand;
+import com.xihack.vocational.application.command.SendTrainingMessageCommand;
 import com.xihack.vocational.application.port.out.LlmGateway;
+import com.xihack.vocational.common.BusinessException;
 import com.xihack.vocational.domain.model.EvaluationReport;
+import com.xihack.vocational.domain.model.ConversationMessage;
 import com.xihack.vocational.domain.model.FacialMonitoringEvent;
+import com.xihack.vocational.domain.model.InputType;
 import com.xihack.vocational.domain.model.TrainingSession;
 import com.xihack.vocational.domain.model.SessionStatus;
+import com.xihack.vocational.domain.model.Speaker;
+import com.xihack.vocational.domain.model.TrainingScenario;
 import com.xihack.vocational.domain.repository.EvaluationReportRepository;
 import com.xihack.vocational.domain.repository.TrainingScenarioRepository;
 import com.xihack.vocational.domain.repository.TrainingSessionRepository;
@@ -19,10 +25,12 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
 
 /**
  * 实训应用服务测试。
@@ -210,5 +218,56 @@ class TrainingSessionApplicationServiceTest {
         assertThat(actual.scores().values()).allMatch(score -> score.compareTo(BigDecimal.valueOf(80)) == 0);
         assertThat(actual.feedback())
                 .contains("课堂异常动作记录：短暂离开镜头（BODY_NOT_DETECTED），仅记录不扣分，发生于 2026-10-02T13:01");
+    }
+
+    @Test
+    void sendMessageShouldRejectBlankContentBeforeCallingModel() {
+        assertThatThrownBy(() -> service.sendMessage(new SendTrainingMessageCommand(1L, "  ", "TEXT")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("消息内容不能为空");
+
+        verify(sessionRepository, never()).findById(1L);
+        verify(llmGateway, never()).reply(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void sendMessageShouldRejectOverlongContentBeforeCallingModel() {
+        String content = "a".repeat(2001);
+
+        assertThatThrownBy(() -> service.sendMessage(new SendTrainingMessageCommand(1L, content, "TEXT")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("消息内容不能超过2000个字符");
+
+        verify(sessionRepository, never()).findById(1L);
+        verify(llmGateway, never()).reply(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void sendMessageShouldPassPreviousTurnsToGatewayForMultiRoundConversation() {
+        TrainingSession session = TrainingSession.restore(
+                15L,
+                1L,
+                2L,
+                SessionStatus.ACTIVE,
+                LocalDateTime.of(2026, 10, 2, 12, 56),
+                null
+        );
+        ConversationMessage previousUser = new ConversationMessage(
+                1L, 15L, Speaker.USER, InputType.TEXT, "我预算三千元", LocalDateTime.of(2026, 10, 2, 12, 57));
+        ConversationMessage previousAvatar = new ConversationMessage(
+                2L, 15L, Speaker.AVATAR, InputType.TEXT, "主要用于日常通勤吗？", LocalDateTime.of(2026, 10, 2, 12, 57));
+        when(sessionRepository.findById(15L)).thenReturn(Optional.of(session));
+        when(scenarioRepository.findEnabledById(2L)).thenReturn(Optional.of(
+                new TrainingScenario(2L, "销售需求挖掘", "零售导购", "识别预算和使用场景", "小宁")));
+        when(sessionRepository.findMessages(15L)).thenReturn(List.of(previousUser, previousAvatar));
+        when(llmGateway.reply(org.mockito.ArgumentMatchers.any())).thenReturn(
+                new LlmGateway.AvatarReply("那我再了解一下您的使用场景。", "CURIOUS", "ASK_SCENE"));
+
+        service.sendMessage(new SendTrainingMessageCommand(15L, "  主要是通勤  ", "TEXT"));
+
+        ArgumentCaptor<LlmGateway.ReplyContext> captor = ArgumentCaptor.forClass(LlmGateway.ReplyContext.class);
+        verify(llmGateway).reply(captor.capture());
+        assertThat(captor.getValue().history()).containsExactly(previousUser, previousAvatar);
+        assertThat(captor.getValue().userMessage()).isEqualTo("主要是通勤");
     }
 }

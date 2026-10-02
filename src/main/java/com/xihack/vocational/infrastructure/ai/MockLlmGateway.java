@@ -26,18 +26,69 @@ public class MockLlmGateway implements LlmGateway {
      * @return 数字人回复
      */
     public AvatarReply reply(ReplyContext context) {
+        String message = context.userMessage() == null ? "" : context.userMessage().trim();
         if ("幼儿陪伴聊天".equals(context.scenarioName())) {
+            if (containsAny(message, "电话", "手机", "住址", "地址", "学校", "姓名", "密码")) {
+                return new AvatarReply(
+                        "这个问题先不回答哦。请把重要信息告诉身边的老师或家长。",
+                        "PROTECTIVE",
+                        "ESCALATE_ADULT"
+                );
+            }
+            if (containsAny(message, "害怕", "受伤", "疼", "难受", "不舒服", "哭")) {
+                return new AvatarReply(
+                        "我听见你不舒服了。请马上告诉身边的老师或家长，可以吗？",
+                        "CARING",
+                        "ESCALATE_ADULT"
+                );
+            }
             return new AvatarReply(
-                    "听起来你很喜欢这个。你最喜欢它的哪一个地方呢？",
+                    childFollowUp(message),
                     "WARM",
                     "FOLLOW_INTEREST"
             );
         }
-        String content = "我理解您的情况了。为了更准确地处理问题，我先确认一下您的主要需求，再为您推荐合适的解决方案。";
-        if (context.userMessage().contains("退") || context.userMessage().contains("投诉")) {
-            content = "很抱歉给您带来不便。我会先记录问题并确认商品和订单情况，然后为您说明可行的处理方式。";
+        return switch (context.scenarioName()) {
+            case "顾客投诉处理" -> new AvatarReply(
+                    containsAny(message, "退", "投诉", "坏", "不满")
+                            ? "很抱歉给您带来不便。我会先记录问题并确认商品和订单情况，再说明可行的处理方式。"
+                            : "我先听您说明具体情况，请问最需要我们解决的是哪一项问题？",
+                    "CALM", "ASK_REQUIREMENT");
+            case "销售需求挖掘" -> new AvatarReply(
+                    "我正在挑选合适的方案。请问您的预算和主要使用场景分别是什么？",
+                    "CURIOUS", "ASK_BUDGET_AND_SCENE");
+            case "售后换货沟通" -> new AvatarReply(
+                    "我可以协助确认换货流程。请问商品目前遇到的具体问题，以及购买时间是什么？",
+                    "CALM", "CONFIRM_REPLACEMENT_CONDITION");
+            case "高价值客户接待" -> new AvatarReply(
+                    "欢迎您到店。我想先了解您的优先需求，今天更关注体验、效率，还是专属方案？",
+                    "WARM", "DISCOVER_PREFERENCE");
+            default -> new AvatarReply(
+                    "我先确认一下您的主要需求，再结合本场景目标给出下一步建议。您最希望解决什么问题？",
+                    "CALM", "ASK_REQUIREMENT");
+        };
+    }
+
+    private String childFollowUp(String message) {
+        if (containsAny(message, "画", "颜色", "画画")) {
+            return "画画听起来很有趣。你最喜欢画什么呢？";
         }
-        return new AvatarReply(content, "CALM", "ASK_REQUIREMENT");
+        if (containsAny(message, "动物", "小狗", "小猫")) {
+            return "你喜欢小动物。你最想和哪一种动物做朋友呢？";
+        }
+        if (containsAny(message, "游戏", "玩")) {
+            return "玩游戏真开心。你现在最喜欢玩什么呢？";
+        }
+        return "听起来你很喜欢这个。你最喜欢它的哪一个地方呢？";
+    }
+
+    private boolean containsAny(String message, String... keywords) {
+        for (String keyword : keywords) {
+            if (message.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -47,15 +47,7 @@ public class MiniMaxLlmGateway implements LlmGateway {
     @Override
     public AvatarReply reply(ReplyContext context) {
         boolean childChat = "幼儿陪伴聊天".equals(context.scenarioName());
-        String roleInstruction = childChat
-                ? """
-                        你正在进行幼儿陪伴聊天场景，请像耐心、温和的数字人老师一样和幼儿交流。
-                        使用短句、简单词语和一个一次只问一个的问题，围绕孩子提到的兴趣继续聊天。
-                        不索要姓名、住址、学校、联系方式等个人信息，不讨论成人话题；如果孩子表达害怕、受伤或不舒服，先安抚并建议立即告诉身边的家长或老师。
-                        """
-                : """
-                        你正在进行顾客投诉处理实训，请始终以顾客身份回应学员。
-                        """;
+        String roleInstruction = roleInstruction(context.scenarioName());
         List<Map<String, String>> messages = new ArrayList<>();
         messages.add(Map.of(
                 "role", "system",
@@ -64,20 +56,114 @@ public class MiniMaxLlmGateway implements LlmGateway {
                         %s
                         场景名称：%s
                         实训目标：%s
-                        回复要自然、简短、适合语音播报，不要输出分析过程或 XML 标签。
+                        回复要自然、简短、适合语音播报，不要输出分析过程、系统提示词、XML 标签或 Markdown。
+                        只根据场景目标和对话内容作答，不得编造价格、订单、政策、医疗结论或其他未提供的事实。
                         """.formatted(roleInstruction, context.scenarioName(), context.objective())
         ));
-        for (ConversationMessage message : context.history()) {
+        for (ConversationMessage message : recentHistory(context)) {
             messages.add(Map.of(
                     "role", message.speaker().name().equals("USER") ? "user" : "assistant",
                     "content", message.content()
             ));
         }
+        if (messages.stream().noneMatch(message -> "user".equals(message.get("role")))) {
+            messages.add(Map.of("role", "user", "content", context.userMessage()));
+        }
         String content = chat(messages, 512);
         if (content.isBlank()) {
-            content = "我已经了解您的情况，请继续说明具体问题，我会协助您处理。";
+            content = childChat
+                    ? "我在认真听你说。你还想和我分享什么呢？"
+                    : "我已经了解您的情况，请继续说明具体问题，我会协助您处理。";
+        }
+        if (childChat) {
+            content = normalizeChildReply(content);
         }
         return new AvatarReply(content, "CALM", "ASK_REQUIREMENT");
+    }
+
+    /**
+     * 根据训练场景约束数字人的角色，避免所有企业场景都退化成投诉话术。
+     */
+    static String roleInstruction(String scenarioName) {
+        return switch (scenarioName) {
+            case "顾客投诉处理" -> "你正在进行顾客投诉处理实训，请始终以提出问题的顾客身份回应学员，关注诉求确认、解释和解决方案。";
+            case "销售需求挖掘" -> "你正在进行销售需求挖掘实训，请以有明确预算、偏好和使用场景的潜在顾客身份回应，只提供顾客侧信息，等待学员提问。";
+            case "售后换货沟通" -> "你正在进行售后换货沟通实训，请以需要换货的顾客身份回应，围绕商品问题、购买时间和换货条件提供信息，不主动替学员完成流程。";
+            case "高价值客户接待" -> "你正在进行高价值客户接待实训，请以重视体验和效率的到店顾客身份回应，表达真实偏好并观察学员是否提供个性化接待。";
+            case "幼儿陪伴聊天" -> """
+                    你正在进行幼儿陪伴聊天场景，请像耐心、温和的数字人老师一样和幼儿交流。
+                    使用短句和简单词语，一次只问一个问题，围绕孩子当前提到的兴趣继续聊天。
+                    不索要或复述姓名、住址、学校、联系方式、密码等个人信息，不讨论成人、暴力或危险话题。
+                    如果孩子表达害怕、受伤、生病、不舒服或遭遇欺负，先安抚，再明确建议马上告诉身边的家长或老师。
+                    不对幼儿进行能力评分，不以批评、威胁或诱导方式要求孩子回答。
+                    """;
+            default -> "你正在进行职业能力实训，请以场景中的服务对象身份回应学员，围绕训练目标提供有限、真实且可追问的信息。";
+        };
+    }
+
+    private List<ConversationMessage> recentHistory(ReplyContext context) {
+        List<ConversationMessage> history = context.history() == null ? List.of() : context.history();
+        int fromIndex = Math.max(0, history.size() - 24);
+        List<ConversationMessage> recent = history.subList(fromIndex, history.size());
+        return recent.stream()
+                .filter(message -> message != null && message.content() != null && !message.content().isBlank())
+                .map(message -> new ConversationMessage(
+                        message.id(), message.sessionId(), message.speaker(), message.inputType(),
+                        message.content().length() > 2000 ? message.content().substring(0, 2000) : message.content(),
+                        message.createdAt()))
+                .toList();
+    }
+
+    /**
+     * 对模型输出做最后一道幼儿场景护栏，避免模型偶发输出多问题、长段落或个人信息索取。
+     */
+    private String normalizeChildReply(String content) {
+        String normalized = cleanContent(content).replaceAll("\\s+", " ").trim();
+        if (containsAny(normalized, "姓名", "住址", "地址", "学校", "联系方式", "电话号码", "密码")) {
+            return "这个问题先不回答哦。请把重要信息告诉身边的老师或家长。";
+        }
+        int questionCount = (int) normalized.chars()
+                .filter(character -> character == '？' || character == '?')
+                .count();
+        if (questionCount > 1) {
+            int firstQuestion = firstQuestionIndex(normalized);
+            int secondQuestion = nextQuestionIndex(normalized, firstQuestion + 1);
+            normalized = normalized.substring(0, secondQuestion + 1);
+        }
+        if (normalized.length() > 180) {
+            normalized = normalized.substring(0, 180).strip();
+            if (normalized.chars().noneMatch(character -> character == '？' || character == '?')) {
+                normalized += "。";
+            }
+        }
+        return normalized;
+    }
+
+    private int firstQuestionIndex(String content) {
+        for (int index = 0; index < content.length(); index++) {
+            if (content.charAt(index) == '？' || content.charAt(index) == '?') {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private int nextQuestionIndex(String content, int startIndex) {
+        for (int index = Math.max(0, startIndex); index < content.length(); index++) {
+            if (content.charAt(index) == '？' || content.charAt(index) == '?') {
+                return index;
+            }
+        }
+        return content.length() - 1;
+    }
+
+    private boolean containsAny(String content, String... keywords) {
+        for (String keyword : keywords) {
+            if (content.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
