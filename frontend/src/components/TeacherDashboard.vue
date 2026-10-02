@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
+import ChildLearningWorkbench from './ChildLearningWorkbench.vue'
 
 const emit = defineEmits(['back-to-practice'])
 const API_PREFIX = '/api/v1'
@@ -222,6 +223,7 @@ onMounted(loadWorkspace)
             </div>
           </section>
         </div>
+        <ChildLearningWorkbench />
       </section>
     </template>
 

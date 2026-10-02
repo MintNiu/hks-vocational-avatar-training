@@ -180,9 +180,16 @@ async function startSession() {
   try {
     if (!selectedScenarioId.value) await loadScenarios()
     const currentScenario = scenario.value
+    const selectedChildId = currentScenario.id === 5
+      ? Number(localStorage.getItem('hks-selected-child-id')) || null
+      : null
     const session = await request('/training-sessions', {
       method: 'POST',
-      body: JSON.stringify({ userId: 1, scenarioId: currentScenario.id })
+      body: JSON.stringify({
+        userId: 1,
+        scenarioId: currentScenario.id,
+        ...(selectedChildId ? { childId: selectedChildId } : {})
+      })
     })
     sessionId.value = session.id
     messages.value.push({
