@@ -32,20 +32,22 @@ public class TrainingSessionRepositoryAdapter implements TrainingSessionReposito
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement statement = connection.prepareStatement(
-                    "INSERT INTO training_sessions(user_id, scenario_id, status, started_at) " +
-                            "VALUES (?, ?, ?, ?)",
+                    "INSERT INTO training_sessions(user_id, scenario_id, child_id, status, started_at) " +
+                            "VALUES (?, ?, ?, ?, ?)",
                     Statement.RETURN_GENERATED_KEYS
             );
             statement.setLong(1, session.getUserId());
             statement.setLong(2, session.getScenarioId());
-            statement.setString(3, session.getStatus().name());
-            statement.setObject(4, session.getStartedAt());
+            statement.setObject(3, session.getChildId());
+            statement.setString(4, session.getStatus().name());
+            statement.setObject(5, session.getStartedAt());
             return statement;
         }, keyHolder);
         return TrainingSession.restore(
                 keyHolder.getKey().longValue(),
                 session.getUserId(),
                 session.getScenarioId(),
+                session.getChildId(),
                 session.getStatus(),
                 session.getStartedAt(),
                 session.getCompletedAt()
@@ -55,12 +57,13 @@ public class TrainingSessionRepositoryAdapter implements TrainingSessionReposito
     @Override
     public Optional<TrainingSession> findById(Long sessionId) {
         return jdbcTemplate.query(
-                "SELECT id, user_id, scenario_id, status, started_at, completed_at " +
+                "SELECT id, user_id, scenario_id, child_id, status, started_at, completed_at " +
                         "FROM training_sessions WHERE id = ?",
                 (resultSet, rowNum) -> TrainingSession.restore(
                         resultSet.getLong("id"),
                         resultSet.getLong("user_id"),
                         resultSet.getLong("scenario_id"),
+                        resultSet.getObject("child_id", Long.class),
                         SessionStatus.valueOf(resultSet.getString("status")),
                         resultSet.getTimestamp("started_at").toLocalDateTime(),
                         resultSet.getTimestamp("completed_at") == null

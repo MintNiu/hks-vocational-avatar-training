@@ -37,7 +37,7 @@ public class TrainingSessionController {
             @Valid @RequestBody TrainingSessionRestDto.CreateRequest request
     ) {
         TrainingSession session = trainingSessionUseCase.create(
-                new CreateTrainingSessionCommand(request.userId(), request.scenarioId())
+                new CreateTrainingSessionCommand(request.userId(), request.scenarioId(), request.childId())
         );
         return ApiResponse.ok(toSessionResponse(session));
     }
@@ -110,6 +110,7 @@ public class TrainingSessionController {
                 session.getId(),
                 session.getUserId(),
                 session.getScenarioId(),
+                session.getChildId(),
                 session.getStatus().name(),
                 session.getStartedAt(),
                 session.getCompletedAt()

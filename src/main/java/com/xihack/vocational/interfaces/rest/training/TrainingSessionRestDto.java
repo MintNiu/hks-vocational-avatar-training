@@ -14,7 +14,8 @@ public final class TrainingSessionRestDto {
 
     public record CreateRequest(
             @NotNull Long userId,
-            @NotNull Long scenarioId
+            @NotNull Long scenarioId,
+            Long childId
     ) {
     }
 
@@ -47,6 +48,7 @@ public final class TrainingSessionRestDto {
             Long id,
             Long userId,
             Long scenarioId,
+            Long childId,
             String status,
             LocalDateTime startedAt,
             LocalDateTime completedAt

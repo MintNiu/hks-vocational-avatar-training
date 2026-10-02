@@ -81,6 +81,7 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
                 null,
                 command.userId(),
                 command.scenarioId(),
+                command.childId(),
                 LocalDateTime.now()
         );
         return sessionRepository.save(session);
@@ -171,9 +172,16 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
         List<FacialMonitoringEvent> events = monitoringEvents == null
                 ? List.of()
                 : monitoringEvents.stream().filter(java.util.Objects::nonNull).toList();
-        Map<String, BigDecimal> adjustedScores = adjustScores(result.scores(), events);
+        // 幼教会话只记录异常动作，不能把幼儿的课堂行为折算成能力扣分。
+        // childId 是幼教会话的显式关联；场景 5 作为历史数据的兼容判断。
+        boolean childLearningSession = session.getChildId() != null || Long.valueOf(5L).equals(session.getScenarioId());
+        Map<String, BigDecimal> adjustedScores = childLearningSession
+                ? adjustScores(result.scores(), List.of())
+                : adjustScores(result.scores(), events);
         List<String> feedback = new ArrayList<>(result.feedback());
-        events.stream().map(this::formatMonitoringFeedback).forEach(feedback::add);
+        events.stream()
+                .map(event -> formatMonitoringFeedback(event, childLearningSession))
+                .forEach(feedback::add);
         BigDecimal totalScore = adjustedScores.values().stream()
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(adjustedScores.size()), 2, RoundingMode.HALF_UP);
@@ -221,13 +229,16 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
         return Map.copyOf(adjustedScores);
     }
 
-    private String formatMonitoringFeedback(FacialMonitoringEvent event) {
+    private String formatMonitoringFeedback(FacialMonitoringEvent event, boolean childLearningSession) {
         String eventType = event.eventType() == null ? "UNKNOWN" : event.eventType();
         String label = event.label() == null ? "未标注状态" : event.label();
         BigDecimal penalty = event.penalty() == null
                 ? BigDecimal.ZERO
                 : event.penalty().max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
         String occurredAt = event.occurredAt() == null ? "未记录时间" : event.occurredAt().toString();
+        if (childLearningSession) {
+            return "课堂异常动作记录：" + label + "（" + eventType + "），仅记录不扣分，发生于 " + occurredAt;
+        }
         return "面部状态记录：" + label + "（" + eventType + "），扣除 " + penalty
                 + " 分，发生于 " + occurredAt;
     }

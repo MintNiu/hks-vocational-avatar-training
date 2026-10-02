@@ -10,6 +10,7 @@ public final class TrainingSession {
     private final Long id;
     private final Long userId;
     private final Long scenarioId;
+    private final Long childId;
     private final LocalDateTime startedAt;
     private SessionStatus status;
     private LocalDateTime completedAt;
@@ -18,6 +19,7 @@ public final class TrainingSession {
             Long id,
             Long userId,
             Long scenarioId,
+            Long childId,
             SessionStatus status,
             LocalDateTime startedAt,
             LocalDateTime completedAt
@@ -25,6 +27,7 @@ public final class TrainingSession {
         this.id = id;
         this.userId = userId;
         this.scenarioId = scenarioId;
+        this.childId = childId;
         this.status = status;
         this.startedAt = startedAt;
         this.completedAt = completedAt;
@@ -40,7 +43,20 @@ public final class TrainingSession {
      * @return 实训会话聚合
      */
     public static TrainingSession start(Long id, Long userId, Long scenarioId, LocalDateTime startedAt) {
-        return new TrainingSession(id, userId, scenarioId, SessionStatus.ACTIVE, startedAt, null);
+        return start(id, userId, scenarioId, null, startedAt);
+    }
+
+    /**
+     * 创建关联幼儿档案的聊天会话。企业培训传入空 childId 即可复用同一聚合。
+     */
+    public static TrainingSession start(
+            Long id,
+            Long userId,
+            Long scenarioId,
+            Long childId,
+            LocalDateTime startedAt
+    ) {
+        return new TrainingSession(id, userId, scenarioId, childId, SessionStatus.ACTIVE, startedAt, null);
     }
 
     /**
@@ -62,7 +78,22 @@ public final class TrainingSession {
             LocalDateTime startedAt,
             LocalDateTime completedAt
     ) {
-        return new TrainingSession(id, userId, scenarioId, status, startedAt, completedAt);
+        return restore(id, userId, scenarioId, null, status, startedAt, completedAt);
+    }
+
+    /**
+     * 从持久化数据恢复带幼儿关联的会话。
+     */
+    public static TrainingSession restore(
+            Long id,
+            Long userId,
+            Long scenarioId,
+            Long childId,
+            SessionStatus status,
+            LocalDateTime startedAt,
+            LocalDateTime completedAt
+    ) {
+        return new TrainingSession(id, userId, scenarioId, childId, status, startedAt, completedAt);
     }
 
     /**
@@ -97,6 +128,10 @@ public final class TrainingSession {
 
     public Long getScenarioId() {
         return scenarioId;
+    }
+
+    public Long getChildId() {
+        return childId;
     }
 
     public SessionStatus getStatus() {

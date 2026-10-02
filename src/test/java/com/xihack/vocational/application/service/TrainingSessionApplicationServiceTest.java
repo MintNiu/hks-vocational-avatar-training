@@ -169,4 +169,46 @@ class TrainingSessionApplicationServiceTest {
         assertThat(actual.scores().values()).allMatch(score -> score.compareTo(BigDecimal.ZERO) >= 0);
         assertThat(actual.totalScore()).isEqualByComparingTo(BigDecimal.ZERO);
     }
+
+    @Test
+    void childLearningSessionShouldRecordMonitoringEventWithoutPenalty() {
+        TrainingSession session = TrainingSession.start(
+                14L,
+                1L,
+                5L,
+                99L,
+                LocalDateTime.of(2026, 10, 2, 12, 56)
+        );
+        LlmGateway.EvaluationResult evaluationResult = new LlmGateway.EvaluationResult(
+                Map.of(
+                        "requirement_understanding", BigDecimal.valueOf(80),
+                        "communication", BigDecimal.valueOf(80),
+                        "service_attitude", BigDecimal.valueOf(80),
+                        "conversion_ability", BigDecimal.valueOf(80)
+                ),
+                List.of("鼓励幼儿继续表达"),
+                "mock-demo-model",
+                "rubric-v1"
+        );
+        when(sessionRepository.findById(14L)).thenReturn(Optional.of(session));
+        when(reportRepository.findLatestBySessionId(14L)).thenReturn(Optional.empty());
+        when(sessionRepository.findMessages(14L)).thenReturn(List.of());
+        when(llmGateway.evaluate(List.of())).thenReturn(evaluationResult);
+        when(reportRepository.save(org.mockito.ArgumentMatchers.any(EvaluationReport.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        EvaluationReport actual = service.evaluate(14L, List.of(
+                new FacialMonitoringEvent(
+                        "BODY_NOT_DETECTED",
+                        "短暂离开镜头",
+                        BigDecimal.valueOf(20),
+                        LocalDateTime.of(2026, 10, 2, 13, 1)
+                )
+        ));
+
+        assertThat(actual.totalScore()).isEqualByComparingTo(BigDecimal.valueOf(80));
+        assertThat(actual.scores().values()).allMatch(score -> score.compareTo(BigDecimal.valueOf(80)) == 0);
+        assertThat(actual.feedback())
+                .contains("课堂异常动作记录：短暂离开镜头（BODY_NOT_DETECTED），仅记录不扣分，发生于 2026-10-02T13:01");
+    }
 }

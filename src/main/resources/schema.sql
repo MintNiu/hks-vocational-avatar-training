@@ -16,15 +16,40 @@ CREATE TABLE IF NOT EXISTS training_scenarios (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 教师工作台的轻量班级与幼儿档案。首版不引入登录权限，guardian_id 只作为家长查看报告时的业务筛选标识。
+CREATE TABLE IF NOT EXISTS training_classes (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(120) NOT NULL,
+    teacher_name VARCHAR(80) NOT NULL DEFAULT '',
+    description VARCHAR(500) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_training_class_created (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS children (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    class_id BIGINT NOT NULL,
+    name VARCHAR(80) NOT NULL,
+    guardian_id BIGINT NULL,
+    guardian_name VARCHAR(80) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_child_class FOREIGN KEY (class_id) REFERENCES training_classes(id),
+    KEY idx_child_class (class_id),
+    KEY idx_child_guardian (guardian_id)
+);
+
 CREATE TABLE IF NOT EXISTS training_sessions (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     user_id BIGINT NOT NULL,
     scenario_id BIGINT NOT NULL,
+    child_id BIGINT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
     started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP NULL,
     CONSTRAINT fk_session_user FOREIGN KEY (user_id) REFERENCES users(id),
-    CONSTRAINT fk_session_scenario FOREIGN KEY (scenario_id) REFERENCES training_scenarios(id)
+    CONSTRAINT fk_session_scenario FOREIGN KEY (scenario_id) REFERENCES training_scenarios(id),
+    CONSTRAINT fk_session_child FOREIGN KEY (child_id) REFERENCES children(id),
+    KEY idx_session_child (child_id)
 );
 
 CREATE TABLE IF NOT EXISTS conversation_messages (
