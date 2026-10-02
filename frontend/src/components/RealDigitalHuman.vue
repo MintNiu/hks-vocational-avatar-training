@@ -179,7 +179,7 @@ function applyMotion(elapsed) {
   eyeRight.scale.y = blink ? .08 : 1
   const mouthOpen = talking ? .28 + (props.mouthLevel > .02 ? props.mouthLevel * .72 : Math.abs(Math.sin(elapsed * 13)) * .42) : .08
   mouth.scale.y = mouthOpen
-  human.position.y = Math.sin(elapsed * 1.35) * .025
+  human.position.y = .06 + Math.sin(elapsed * 1.35) * .025
   human.rotation.y = Math.sin(elapsed * .5) * .045
 }
 
@@ -218,8 +218,9 @@ onMounted(() => {
   camera.position.set(0, 1.2, 5.6)
   camera.lookAt(0, 1.18, 0)
   human = new THREE.Group()
-  human.position.y = -.18
-  human.scale.setScalar(.82)
+  // 采用全身取景，让真人模式的双腿也能在小尺寸演示卡片里完整露出。
+  human.position.y = .06
+  human.scale.setScalar(.72)
   addBody()
   addFace()
   scene.add(human)

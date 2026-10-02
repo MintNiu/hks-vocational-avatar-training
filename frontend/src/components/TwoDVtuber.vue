@@ -129,12 +129,13 @@ function drawFrame(timestamp) {
 
   // 2D Vtuber 仍以半身构图为主，但在底部保留可见双腿；AI 播报时
   // 交替摆腿，老师介入时使用 MediaPipe 的髋-膝-踝角度覆盖默认步态。
-  const leftHip = { x: cx - 25, y: 222 }
-  const rightHip = { x: cx + 25, y: 222 }
-  drawLimb(context, leftHip, 25, leftUpperLeg, 14, '#172f5b', '#5c83c7')
-  drawLimb(context, { x: leftHip.x + Math.cos(leftUpperLeg) * 23, y: leftHip.y + Math.sin(leftUpperLeg) * 23 }, 22, leftLowerLeg, 12, '#1a396b', '#7a9df0')
-  drawLimb(context, rightHip, 25, rightUpperLeg, 14, '#172f5b', '#5c83c7')
-  drawLimb(context, { x: rightHip.x + Math.cos(rightUpperLeg) * 23, y: rightHip.y + Math.sin(rightUpperLeg) * 23 }, 22, rightLowerLeg, 12, '#1a396b', '#7a9df0')
+  // 把双腿收进 250px 画布的可视区域，路演时能直接看到步态变化。
+  const leftHip = { x: cx - 25, y: 202 }
+  const rightHip = { x: cx + 25, y: 202 }
+  drawLimb(context, leftHip, 20, leftUpperLeg, 14, '#172f5b', '#5c83c7')
+  drawLimb(context, { x: leftHip.x + Math.cos(leftUpperLeg) * 19, y: leftHip.y + Math.sin(leftUpperLeg) * 19 }, 20, leftLowerLeg, 12, '#1a396b', '#7a9df0')
+  drawLimb(context, rightHip, 20, rightUpperLeg, 14, '#172f5b', '#5c83c7')
+  drawLimb(context, { x: rightHip.x + Math.cos(rightUpperLeg) * 19, y: rightHip.y + Math.sin(rightUpperLeg) * 19 }, 20, rightLowerLeg, 12, '#1a396b', '#7a9df0')
 
   drawLimb(context, leftShoulder, 49, leftUpper, 20, '#1a4b7e', '#67dce0')
   drawLimb(context, { x: leftShoulder.x + Math.cos(leftUpper) * 45, y: leftShoulder.y + Math.sin(leftUpper) * 45 }, 40, leftLower, 17, '#234c8a', '#7f9bff')
