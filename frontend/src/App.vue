@@ -4,6 +4,7 @@ import TeacherDashboard from './components/TeacherDashboard.vue'
 import StudentProgress from './components/StudentProgress.vue'
 import EcosystemWorkspace from './components/EcosystemWorkspace.vue'
 import DigitalHumanAvatar from './components/DigitalHumanAvatar.vue'
+import TeacherMotionCapture from './components/TeacherMotionCapture.vue'
 
 const API_PREFIX = '/api/v1'
 const fallbackScenario = {
@@ -52,6 +53,40 @@ const ttsAudio = ref(null)
 const ttsAudioUrl = ref('')
 const ttsNeedsPlay = ref(false)
 const avatarSpeaking = ref(false)
+let finishTtsPlayback = null
+// 数字人实时状态由语音、AI 请求和真实音频事件驱动。
+const avatarPhase = ref('idle')
+const avatarPhaseText = computed(() => ({
+  booting: '正在准备数字人',
+  listening: '正在听你说',
+  thinking: '正在理解回答',
+  preparing: '正在准备播报',
+  speaking: '正在播报',
+  waitingPlay: '等待点击播放',
+  error: '播报暂时不可用',
+  idle: '等待你的回答'
+}[avatarPhase.value] || '等待你的回答'))
+// 幼儿场景只保留两种明确互动角色：AI 动作或老师介入。
+const childInteractionMode = ref('AI')
+const motionState = ref('idle')
+const teacherPose = ref([])
+// 幼儿课堂只记录动作异常，独立于企业实训的面部扣分事件。
+const teacherMotionEvents = ref([])
+let teacherSpeechQueue = Promise.resolve()
+let teacherSpeechSessionToken = 0
+const motionStateText = computed(() => ({
+  idle: '未开启动作互动',
+  requesting: '正在接入老师摄像头',
+  loading: '正在加载本地姿态识别',
+  ready: '老师动作已映射',
+  noPerson: '请让老师全身进入画面',
+  'no-body': '请让老师全身进入画面',
+  tracking: '老师动作已映射',
+  unavailable: '本机姿态识别不可用，已降级',
+  unsupported: '本机不支持姿态识别，已降级',
+  denied: '摄像头未授权',
+  error: '动作识别暂不可用'
+}[motionState.value] || '动作互动状态未知'))
 const facialEvents = ref([])
 const cameraState = ref('idle')
 const cameraMonitorEnabled = ref(false)
@@ -75,6 +110,8 @@ const faceMonitoringStatus = computed(() => {
   if (cameraState.value === 'unsupported') return '视频可用 / 识别不可用'
   return faceMonitoringActive.value ? '本地分析中' : '等待回答'
 })
+const isChildScenario = computed(() => scenario.value.id === 5)
+const teacherInterventionActive = computed(() => isChildScenario.value && childInteractionMode.value === 'TEACHER')
 
 // 统一处理后端返回，避免把接口细节散落在页面逻辑中。
 async function request(path, options = {}) {
@@ -130,10 +167,16 @@ async function loadTtsVoices() {
 // 创建新的实训会话并清空页面状态。
 async function startSession() {
   booting.value = true
+  teacherSpeechSessionToken += 1
+  avatarPhase.value = 'booting'
   errorMessage.value = ''
   report.value = null
   messages.value = []
   facialEvents.value = []
+  teacherPose.value = []
+  teacherMotionEvents.value = []
+  motionState.value = 'idle'
+  if (scenario.value.id !== 5) childInteractionMode.value = 'AI'
   try {
     if (!selectedScenarioId.value) await loadScenarios()
     const currentScenario = scenario.value
@@ -150,6 +193,7 @@ async function startSession() {
     errorMessage.value = error.message
   } finally {
     booting.value = false
+    avatarPhase.value = 'idle'
     await scrollToBottom()
   }
 }
@@ -162,6 +206,7 @@ async function sendMessage() {
   input.value = ''
   errorMessage.value = ''
   messages.value.push({ speaker: 'USER', content })
+  avatarPhase.value = 'thinking'
   loading.value = true
   await scrollToBottom()
   try {
@@ -176,6 +221,7 @@ async function sendMessage() {
     await speak(message.content)
   } catch (error) {
     errorMessage.value = error.message
+    avatarPhase.value = 'error'
   } finally {
     loading.value = false
     inputType.value = 'TEXT'
@@ -197,6 +243,7 @@ function stopVoiceInput() {
   speechRecognition.value?.stop()
   listening.value = false
   clearVoiceTimer()
+  if (!loading.value && avatarPhase.value === 'listening') avatarPhase.value = 'idle'
 }
 
 function preferredVoice() {
@@ -247,7 +294,8 @@ function recordFacialEvent(event) {
   facialEvents.value.push({
     eventType: event.eventType,
     label: event.label,
-    penalty: Number(event.penalty || 0),
+    // 幼儿场景只记录异常行为，前端也不展示扣分，避免和企业实训规则混淆。
+    penalty: isChildScenario.value ? 0 : Number(event.penalty || 0),
     occurredAt: event.occurredAt || new Date().toISOString()
   })
 }
@@ -275,7 +323,10 @@ function toggleVoiceInput() {
   recognition.continuous = true
   recognition.interimResults = true
   recognition.maxAlternatives = 1
-  recognition.onstart = () => { listening.value = true }
+  recognition.onstart = () => {
+    listening.value = true
+    avatarPhase.value = 'listening'
+  }
   recognition.onresult = event => {
     let finalTranscript = ''
     let interimTranscript = ''
@@ -305,6 +356,7 @@ function toggleVoiceInput() {
     }
     listening.value = false
     clearVoiceTimer()
+    if (!loading.value && avatarPhase.value === 'listening') avatarPhase.value = 'idle'
   }
   speechRecognition.value = recognition
   recognition.start()
@@ -333,10 +385,14 @@ async function finishSession() {
 
 // 释放上一次 MiniMax 音频 URL，避免连续对话造成浏览器对象 URL 泄漏。
 function releaseTtsAudio() {
+  finishTtsPlayback?.()
+  finishTtsPlayback = null
   avatarSpeaking.value = false
   if (ttsAudio.value) {
     ttsAudio.value.pause()
     ttsAudio.value.onended = null
+    ttsAudio.value.onplaying = null
+    ttsAudio.value.onerror = null
     ttsAudio.value = null
   }
   if (ttsAudioUrl.value) {
@@ -348,31 +404,46 @@ function releaseTtsAudio() {
 function speakWithBrowser(content) {
   if (!window.speechSynthesis) {
     avatarSpeaking.value = false
-    return
+    avatarPhase.value = 'error'
+    return Promise.resolve()
   }
   window.speechSynthesis.cancel()
-  const utterance = new SpeechSynthesisUtterance(content)
-  const voice = preferredVoice()
-  utterance.lang = voice?.lang || 'zh-CN'
-  utterance.voice = voice || null
-  utterance.rate = 0.98
-  utterance.pitch = 1.02
-  utterance.volume = 0.95
-  avatarSpeaking.value = true
-  utterance.onend = () => { avatarSpeaking.value = false }
-  utterance.onerror = () => { avatarSpeaking.value = false }
-  window.speechSynthesis.speak(utterance)
+  avatarPhase.value = 'preparing'
+  return new Promise(resolve => {
+    const utterance = new SpeechSynthesisUtterance(content)
+    const voice = preferredVoice()
+    utterance.lang = voice?.lang || 'zh-CN'
+    utterance.voice = voice || null
+    utterance.rate = 0.98
+    utterance.pitch = 1.02
+    utterance.volume = 0.95
+    utterance.onstart = () => {
+      avatarSpeaking.value = true
+      avatarPhase.value = 'speaking'
+    }
+    utterance.onend = () => {
+      avatarSpeaking.value = false
+      avatarPhase.value = 'idle'
+      resolve()
+    }
+    utterance.onerror = () => {
+      avatarSpeaking.value = false
+      avatarPhase.value = 'error'
+      resolve()
+    }
+    window.speechSynthesis.speak(utterance)
+  })
 }
 
 // 通过后端调用 MiniMax TTS，浏览器只接收音频二进制，不接触供应商密钥。
 async function speak(content) {
   if (!content) return
   if (!selectedTtsVoiceId.value || !ttsVoices.value.length) {
-    speakWithBrowser(content)
-    return
+    return speakWithBrowser(content)
   }
   if (window.speechSynthesis) window.speechSynthesis.cancel()
   ttsLoading.value = true
+  avatarPhase.value = 'preparing'
   ttsStatus.value = ''
   ttsNeedsPlay.value = false
   try {
@@ -392,27 +463,45 @@ async function speak(content) {
     ttsAudioUrl.value = URL.createObjectURL(blob)
     const audio = new Audio(ttsAudioUrl.value)
     ttsAudio.value = audio
-    audio.onended = () => {
+    let playbackResolver
+    const playbackDone = new Promise(resolve => { playbackResolver = resolve })
+    const cleanAudio = () => {
       avatarSpeaking.value = false
       ttsNeedsPlay.value = false
       if (ttsAudioUrl.value) {
         URL.revokeObjectURL(ttsAudioUrl.value)
         ttsAudioUrl.value = ''
       }
+      if (finishTtsPlayback === playbackResolver) finishTtsPlayback = null
+      // 只有 onended/onerror 或下一段音频替换时才结束当前播报 promise。
+      playbackResolver?.()
+    }
+    // Keep a resolver that releaseTtsAudio can invoke when a new response replaces it.
+    finishTtsPlayback = playbackResolver
+    audio.onplaying = () => {
+      avatarSpeaking.value = true
+      avatarPhase.value = 'speaking'
+    }
+    audio.onended = cleanAudio
+    audio.onerror = () => {
+      avatarPhase.value = 'error'
+      cleanAudio()
     }
     try {
-      avatarSpeaking.value = true
       await audio.play()
+      await playbackDone
+      if (avatarPhase.value !== 'error') avatarPhase.value = 'idle'
     } catch {
       // 部分浏览器会阻止异步网络请求后的自动播放，保留显式播放按钮。
       avatarSpeaking.value = false
       ttsNeedsPlay.value = true
+      avatarPhase.value = 'waitingPlay'
       ttsStatus.value = '语音已生成，点击“播放语音”开始播放'
     }
   } catch {
     // TTS 服务短暂不可用时仍可完成实训，回退为用户设备的中文语音。
     ttsStatus.value = 'MiniMax TTS 暂不可用，已切换浏览器语音'
-    speakWithBrowser(content)
+    await speakWithBrowser(content)
   } finally {
     ttsLoading.value = false
   }
@@ -421,14 +510,78 @@ async function speak(content) {
 async function playLatestTts() {
   if (!ttsAudio.value) return
   try {
-    avatarSpeaking.value = true
+    avatarPhase.value = 'preparing'
     await ttsAudio.value.play()
     ttsNeedsPlay.value = false
     ttsStatus.value = ''
+    avatarPhase.value = 'speaking'
   } catch {
     avatarSpeaking.value = false
+    avatarPhase.value = 'error'
     ttsStatus.value = '浏览器仍未允许播放，请检查页面音频权限'
   }
+}
+
+// 幼儿场景只允许两种明确角色，切换到老师介入后才申请动作摄像头权限。
+function setChildInteractionMode(mode) {
+  if (!isChildScenario.value) return
+  childInteractionMode.value = mode === 'TEACHER' ? 'TEACHER' : 'AI'
+  if (childInteractionMode.value === 'AI') {
+    motionState.value = 'idle'
+    teacherPose.value = []
+  }
+}
+
+function updateMotionState(state) {
+  motionState.value = state
+}
+
+function updateTeacherPose(pose) {
+  teacherPose.value = Array.isArray(pose) ? pose : []
+  if (teacherPose.value.length) motionState.value = 'tracking'
+}
+
+function updateTeacherCameraState(state) {
+  motionState.value = state === 'ready' ? (teacherPose.value.length ? 'tracking' : 'ready') : state
+}
+
+function updateTeacherSpeechState(state) {
+  if (!teacherInterventionActive.value) return
+  if (state === 'listening') avatarPhase.value = 'listening'
+  if (state === 'idle' && !avatarSpeaking.value && !ttsLoading.value) avatarPhase.value = 'idle'
+}
+
+function handleTeacherMotionEvent(event) {
+  if (event?.eventType) {
+    teacherMotionEvents.value.push({
+      eventType: event.eventType,
+      label: event.label || '课堂动作异常已记录',
+      occurredAt: event.occurredAt || new Date().toISOString()
+    })
+    // 页面只保留最近 20 条事件，避免长时间授课导致内存持续增长。
+    if (teacherMotionEvents.value.length > 20) teacherMotionEvents.value.shift()
+  }
+  if (event?.eventType === 'POSE_UNAVAILABLE') motionState.value = 'unavailable'
+  if (event?.eventType === 'BODY_NOT_DETECTED') motionState.value = 'no-body'
+}
+
+// 老师介入时不再请求企业训练 LLM：老师话术先转写，再由 MiniMax TTS
+// 用数字人的声音播报，保证“老师窗口”和“数字人窗口”职责清晰。
+async function handleTeacherSpeech(text) {
+  if (!teacherInterventionActive.value || !text?.trim() || loading.value || !isActive.value) return
+  const content = text.trim()
+  const sessionToken = teacherSpeechSessionToken
+  teacherSpeechQueue = teacherSpeechQueue
+    .catch(() => {})
+    .then(async () => {
+      if (sessionToken !== teacherSpeechSessionToken || !teacherInterventionActive.value || !isActive.value) return
+      messages.value.push({ speaker: 'TEACHER', content })
+      avatarPhase.value = 'preparing'
+      await scrollToBottom()
+      await speak(content)
+      await scrollToBottom()
+    })
+  await teacherSpeechQueue
 }
 
 function formatVoiceElapsed() {
@@ -576,9 +729,9 @@ onUnmounted(() => {
                 v-for="(message, index) in messages"
                 :key="index"
                 class="message-row"
-                :class="message.speaker === 'USER' ? 'from-user' : 'from-avatar'"
+                :class="message.speaker === 'USER' ? 'from-user' : message.speaker === 'TEACHER' ? 'from-teacher' : 'from-avatar'"
               >
-                <div v-if="message.speaker !== 'USER'" class="message-avatar" aria-hidden="true">{{ scenario.avatarName.slice(0, 1) }}</div>
+                <div v-if="message.speaker !== 'USER'" class="message-avatar" :class="{ teacher: message.speaker === 'TEACHER' }" aria-hidden="true">{{ message.speaker === 'TEACHER' ? '师' : scenario.avatarName.slice(0, 1) }}</div>
                 <div class="message-bubble">
                   <span>{{ message.content }}</span>
                 </div>
@@ -615,7 +768,7 @@ onUnmounted(() => {
                 {{ listening ? `结束录音 ${formatVoiceElapsed()}` : '开始录音' }}
               </button>
               <button class="send-button" :disabled="!input.trim() || loading || !isActive" @click="sendMessage">
-                {{ loading ? '思考中...' : '发送回应' }} <span>→</span>
+                {{ loading ? avatarPhaseText : '发送回应' }} <span>→</span>
               </button>
             </div>
           </div>
@@ -636,13 +789,44 @@ onUnmounted(() => {
                 <button type="button" :class="{ active: avatarMode === '3D' }" @click="setAvatarMode('3D')">3D 全息</button>
                 <button type="button" :class="{ active: avatarMode === 'REAL' }" @click="setAvatarMode('REAL')">真人数字人</button>
               </div>
+              <div v-if="isChildScenario" class="child-interaction-switch" role="group" aria-label="幼儿互动方式">
+                <button type="button" :class="{ active: childInteractionMode === 'AI' }" @click="setChildInteractionMode('AI')">
+                  <span>✦</span> AI 动作
+                </button>
+                <button type="button" :class="{ active: childInteractionMode === 'TEACHER' }" @click="setChildInteractionMode('TEACHER')">
+                  <span>◉</span> 老师介入
+                </button>
+              </div>
               <DigitalHumanAvatar
                 :mode="avatarMode"
                 :speaking="avatarSpeaking"
+                :status="avatarPhase"
+                :status-text="avatarPhaseText"
+                :pose="teacherPose"
+                :motion-active="teacherInterventionActive"
                 :name="scenario.avatarName"
               />
+              <div v-if="isChildScenario" class="child-interaction-status" :class="{ active: teacherInterventionActive }">
+                <span class="status-pulse"></span>
+                {{ teacherInterventionActive ? `老师介入 · ${motionStateText}` : 'AI 动作 · 回复语音驱动数字人' }}
+              </div>
             </div>
-            <p>{{ avatarMode === 'REAL' ? '真人数字人采用本地 CC0 VRM 人形模型，和播报内容同步呈现眨眼、口型与呼吸动画。' : '我会根据你的回应，评估服务沟通和解决问题的能力。' }}</p>
+            <p>{{ teacherInterventionActive ? '老师声音先转写为文本，再由 MiniMax TTS 播报；老师动作仅在本机映射到数字人。' : avatarMode === 'REAL' ? '真人数字人采用本地 CC0 VRM 人形模型，和播报内容同步呈现眨眼、口型与呼吸动画。' : '我会根据你的回应，评估服务沟通和解决问题的能力。' }}</p>
+            <TeacherMotionCapture
+              v-if="isChildScenario"
+              :enabled="teacherInterventionActive"
+              @pose-update="updateTeacherPose"
+              @camera-state="updateTeacherCameraState"
+              @motion-event="handleTeacherMotionEvent"
+              @teacher-speech="handleTeacherSpeech"
+              @speech-state="updateTeacherSpeechState"
+            />
+            <div v-if="teacherMotionEvents.length" class="teacher-anomaly-log">
+              <div class="teacher-anomaly-heading"><span>课堂异常记录</span><b>仅记录 · 不扣分</b></div>
+              <div v-for="(event, index) in teacherMotionEvents.slice(-3).reverse()" :key="`${event.occurredAt}-${index}`" class="teacher-anomaly-item">
+                <span>{{ event.label }}</span><time>{{ new Date(event.occurredAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</time>
+              </div>
+            </div>
           </div>
 
           <div class="panel-card face-monitor-card">
@@ -666,10 +850,10 @@ onUnmounted(() => {
             </div>
             <div class="face-monitor-panel">
               <div class="face-monitor-heading"><span>面部状态监测</span><b>{{ faceMonitoringStatus }}</b></div>
-              <small>回答阶段本机分析面部位置与可见度，不上传原始画面</small>
+              <small>{{ isChildScenario ? '幼儿场景只记录异常动作，不计入成绩；不上传原始画面' : '回答阶段本机分析面部位置与可见度，不上传原始画面' }}</small>
               <div v-if="facialEvents.length" class="face-monitor-events">
                 <div v-for="(event, index) in facialEvents.slice(-3).reverse()" :key="`${event.occurredAt}-${index}`">
-                  <span>{{ event.label }}</span><b>-{{ event.penalty }}</b>
+                  <span>{{ event.label }}</span><b>{{ isChildScenario ? '已记录' : `-${event.penalty}` }}</b>
                 </div>
               </div>
               <div v-else class="face-monitor-empty">回答时将显示状态事件</div>

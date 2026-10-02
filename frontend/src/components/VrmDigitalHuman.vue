@@ -6,7 +6,10 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps({
   mode: { type: String, default: '2D' },
-  speaking: { type: Boolean, default: false }
+  speaking: { type: Boolean, default: false },
+  pose: { type: Array, default: () => [] },
+  motionActive: { type: Boolean, default: false },
+  mouthLevel: { type: Number, default: 0 }
 })
 
 const canvasRef = ref(null)
@@ -22,6 +25,12 @@ let clock
 let baseY = 0
 let lastBlinkAt = 0
 let blinkUntil = 0
+const baseBoneRotations = new Map()
+const POSE_BONES = [
+  'head', 'neck', 'spine', 'chest',
+  'leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm',
+  'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'
+]
 
 function createCamera(width, height) {
   const aspect = Math.max(width / Math.max(height, 1), .5)
@@ -70,9 +79,123 @@ function updateExpressions(elapsed) {
   }
   setExpression('blink', blinkUntil && elapsed < blinkUntil ? 1 : 0)
   if (blinkUntil && elapsed >= blinkUntil) blinkUntil = 0
-  const mouth = props.speaking ? .28 + Math.abs(Math.sin(elapsed * 14)) * .58 : 0
+  // 有真实音频能量时用能量驱动口型；浏览器语音或动作演示没有能量时
+  // 仍保留轻微的节奏动画，避免数字人在播报时完全静止。
+  const mouth = props.speaking
+    ? (props.mouthLevel > .02 ? .12 + props.mouthLevel * .88 : .28 + Math.abs(Math.sin(elapsed * 14)) * .58)
+    : 0
   setExpression('aa', mouth)
   setExpression('ih', props.speaking ? Math.abs(Math.sin(elapsed * 9)) * .2 : 0)
+}
+
+function getBone(name) {
+  return vrm?.humanoid?.getNormalizedBoneNode(name)
+}
+
+function captureBaseBoneRotations() {
+  baseBoneRotations.clear()
+  POSE_BONES.forEach(name => {
+    const bone = getBone(name)
+    if (bone) baseBoneRotations.set(name, bone.rotation.clone())
+  })
+}
+
+function restoreBonePose() {
+  baseBoneRotations.forEach((rotation, name) => {
+    const bone = getBone(name)
+    if (!bone) return
+    bone.rotation.x += (rotation.x - bone.rotation.x) * .14
+    bone.rotation.y += (rotation.y - bone.rotation.y) * .14
+    bone.rotation.z += (rotation.z - bone.rotation.z) * .14
+  })
+}
+
+function posePoint(index) {
+  const point = props.pose?.[index]
+  if (!point || point.visibility < .38) return null
+  // MediaPipe 的 y 轴向下；VRM 舞台的 y 轴向上。
+  return { x: point.x, y: 1 - point.y, z: point.z || 0 }
+}
+
+function angleDelta(current, rest) {
+  let delta = current - rest
+  while (delta > Math.PI) delta -= Math.PI * 2
+  while (delta < -Math.PI) delta += Math.PI * 2
+  return delta
+}
+
+function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35) {
+  const from = posePoint(start)
+  const to = posePoint(end)
+  const base = baseBoneRotations.get(name)
+  const bone = getBone(name)
+  if (!from || !to || !base || !bone) return
+  const targetAngle = Math.atan2(to.y - from.y, to.x - from.x)
+  const delta = Math.max(-limit, Math.min(limit, angleDelta(targetAngle, restAngle) * scale))
+  bone.rotation.z = base.z + delta
+}
+
+function applyTeacherPose() {
+  // 髋、膝、踝分别使用 23~28 点；没有完整的 29 个关键点时不做半身映射，
+  // 避免老师短暂出画面时把数字人的腿骨旋到错误角度。
+  if (!props.motionActive || props.pose.length < 29 || !vrm) {
+    restoreBonePose()
+    return
+  }
+  const nose = posePoint(0)
+  const leftShoulder = posePoint(11)
+  const rightShoulder = posePoint(12)
+  const leftHip = posePoint(23)
+  const rightHip = posePoint(24)
+  if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
+    restoreBonePose()
+    return
+  }
+
+  const shoulderMid = { x: (leftShoulder.x + rightShoulder.x) / 2, y: (leftShoulder.y + rightShoulder.y) / 2 }
+  const hipMid = { x: (leftHip.x + rightHip.x) / 2, y: (leftHip.y + rightHip.y) / 2 }
+  const spine = getBone('spine')
+  const chest = getBone('chest')
+  const head = getBone('head')
+  const spineBase = baseBoneRotations.get('spine')
+  const chestBase = baseBoneRotations.get('chest')
+  const headBase = baseBoneRotations.get('head')
+  const lean = Math.max(-.42, Math.min(.42, (shoulderMid.x - hipMid.x) * -1.35))
+  if (spine && spineBase) spine.rotation.z = spineBase.z + lean * .55
+  if (chest && chestBase) chest.rotation.z = chestBase.z + lean
+  if (head && headBase) {
+    head.rotation.y = headBase.y + Math.max(-.55, Math.min(.55, (nose.x - shoulderMid.x) * 2.2))
+    head.rotation.x = headBase.x + Math.max(-.38, Math.min(.38, (nose.y - shoulderMid.y) * 1.4))
+  }
+
+  // 33 点姿态骨架中：11/12 肩、13/14 肘、15/16 腕、23/24 髋、25/26 膝、27/28 踝。
+  applyLimbRotation('leftUpperArm', 11, 13, Math.PI, .72)
+  applyLimbRotation('leftLowerArm', 13, 15, Math.PI, .72)
+  applyLimbRotation('rightUpperArm', 12, 14, 0, .72)
+  applyLimbRotation('rightLowerArm', 14, 16, 0, .72)
+  applyLimbRotation('leftUpperLeg', 23, 25, -Math.PI / 2, .55, .95)
+  applyLimbRotation('leftLowerLeg', 25, 27, -Math.PI / 2, .55, .95)
+  applyLimbRotation('rightUpperLeg', 24, 26, -Math.PI / 2, .55, .95)
+  applyLimbRotation('rightLowerLeg', 26, 28, -Math.PI / 2, .55, .95)
+}
+
+// AI 动作模式不申请摄像头，使用播报节奏驱动轻微点头和身体呼吸，让回复有可见反馈。
+function applyAiMotion(elapsed) {
+  if (props.motionActive || !vrm) return
+  const head = getBone('head')
+  const neck = getBone('neck')
+  const chest = getBone('chest')
+  const headBase = baseBoneRotations.get('head')
+  const neckBase = baseBoneRotations.get('neck')
+  const chestBase = baseBoneRotations.get('chest')
+  const level = props.speaking ? 1 : .32
+  const nod = Math.sin(elapsed * (props.speaking ? 2.7 : 1.25)) * .035 * level
+  if (head && headBase) {
+    head.rotation.x = headBase.x + nod
+    head.rotation.z = headBase.z + Math.sin(elapsed * .9) * .018 * level
+  }
+  if (neck && neckBase) neck.rotation.x = neckBase.x + nod * .35
+  if (chest && chestBase) chest.rotation.y = chestBase.y + Math.sin(elapsed * 1.3) * .012 * level
 }
 
 function animate() {
@@ -81,6 +204,8 @@ function animate() {
   const delta = clock.getDelta()
   if (vrm) {
     vrm.scene.position.y = baseY + Math.sin(elapsed * 1.3) * .018
+    applyTeacherPose()
+    applyAiMotion(elapsed)
     updateExpressions(elapsed)
     vrm.update(delta)
   }
@@ -105,6 +230,7 @@ async function loadAvatar() {
     baseY = -box.min.y + .02
     vrm.scene.position.y = baseY
     scene.add(vrm.scene)
+    captureBaseBoneRotations()
     loading.value = false
     applyMode()
   } catch (error) {

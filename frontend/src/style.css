@@ -354,8 +354,10 @@ h1 { color: var(--tech-text); letter-spacing: .02em; text-shadow: 0 0 24px rgba(
 .time-label { color: var(--tech-dim); }
 .message-avatar { color: var(--tech-cyan); background: rgba(102, 239, 230, .12); border: 1px solid rgba(102, 239, 230, .18); }
 .message-avatar.user { color: #ffc27d; background: rgba(255, 186, 108, .12); border-color: rgba(255, 186, 108, .2); }
+.message-avatar.teacher { color: #d8b4ff; background: rgba(195, 139, 255, .14); border-color: rgba(195, 139, 255, .28); }
 .message-bubble { color: #c4d4e8; background: rgba(20, 38, 65, .68); border-color: var(--tech-line); box-shadow: 0 10px 28px rgba(0, 0, 0, .14); }
 .from-user .message-bubble { color: #06121e; background: linear-gradient(110deg, var(--tech-cyan), #8de8ff 46%, #a999ff); border-color: transparent; box-shadow: 0 10px 28px rgba(70, 197, 222, .24); }
+.from-teacher .message-bubble { color: #eadfff; background: rgba(86, 55, 126, .42); border-color: rgba(195, 139, 255, .24); }
 .typing { background: rgba(20, 38, 65, .85); }
 .typing i { background: var(--tech-cyan); box-shadow: 0 0 8px rgba(102, 239, 230, .65); }
 .loading-state { color: var(--tech-muted); }
@@ -630,3 +632,32 @@ textarea::placeholder { color: var(--tech-dim); }
 @media (prefers-reduced-motion: reduce) {
   .digital-human-shell, .digital-human-3d, .digital-human-halo, .digital-human-3d-particles i, .digital-human-wave i { animation: none !important; }
 }
+
+/* 实时状态与幼儿场景二态互动。状态文案和边界必须与摄像头/音频真实事件一致。 */
+.digital-human-live-status { position: absolute; z-index: 9; right: 12px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid rgba(126,168,218,.22); border-radius: 999px; color: var(--tech-muted); background: rgba(5,15,30,.75); font-size: 9px; backdrop-filter: blur(8px); }
+.digital-human-live-status i, .status-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--tech-dim); box-shadow: 0 0 6px currentColor; }
+.digital-human-live-status.phase-listening i { color: #ffd178; background: #ffd178; animation: statusBreath .8s ease-in-out infinite; }
+.digital-human-live-status.phase-thinking i, .digital-human-live-status.phase-preparing i { color: #8fa9ff; background: #8fa9ff; animation: statusBreath 1.1s ease-in-out infinite; }
+.digital-human-live-status.phase-speaking i { color: var(--tech-cyan); background: var(--tech-cyan); animation: statusBreath .55s ease-in-out infinite; }
+.digital-human-live-status.phase-error i { color: #ff9d9d; background: #ff9d9d; }
+.child-interaction-switch { position: relative; z-index: 6; display: flex; gap: 4px; width: calc(100% - 20px); margin: 6px auto 2px; padding: 3px; border: 1px solid rgba(126,168,218,.2); border-radius: 9px; background: rgba(5,15,30,.62); }
+.child-interaction-switch button { flex: 1; padding: 6px 4px; border: 0; border-radius: 6px; color: var(--tech-muted); background: transparent; font-size: 9px; transition: .2s ease; }
+.child-interaction-switch button span { color: var(--tech-cyan); margin-right: 2px; }
+.child-interaction-switch button.active { color: #06121e; background: linear-gradient(105deg, var(--tech-cyan), #9b9bff); box-shadow: 0 0 12px rgba(102,239,230,.2); }
+.child-interaction-status { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 18px; margin: 2px 8px 0; color: var(--tech-dim); font-size: 9px; }
+.child-interaction-status.active { color: var(--tech-cyan); }
+.child-interaction-status.active .status-pulse { background: var(--tech-cyan); animation: statusBreath .9s ease-in-out infinite; }
+
+/* 老师介入独立视频窗口：动作数据只在本机生成，数字人窗口仍单独展示。 */
+.teacher-motion-capture { margin-top: 12px; padding: 10px; border: 1px solid rgba(102,239,230,.18); border-radius: 12px; background: rgba(5,15,30,.42); }
+.teacher-motion-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.teacher-motion-heading > div { display: grid; gap: 2px; }.teacher-motion-heading .eyebrow { color: var(--tech-cyan); font-size: 7px; letter-spacing: .12em; }.teacher-motion-heading strong { color: var(--tech-text); font-size: 10px; }
+.teacher-motion-state { color: var(--tech-muted); font-size: 8px; }.teacher-motion-state.tracking { color: var(--tech-cyan); }.teacher-motion-state.unavailable, .teacher-motion-state.error { color: #ffb1a6; }
+.teacher-motion-body { display: grid; grid-template-columns: 94px 1fr; gap: 8px; align-items: stretch; }.teacher-camera-stage { position: relative; min-height: 108px; overflow: hidden; border: 1px solid rgba(102,239,230,.2); border-radius: 8px; background: #071426; }.teacher-camera-stage video { width: 100%; height: 100%; min-height: 108px; object-fit: cover; transform: scaleX(-1); opacity: .9; }.teacher-camera-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 4px; padding: 8px; text-align: center; background: rgba(5,15,30,.78); }.teacher-camera-placeholder strong { color: var(--tech-text); font-size: 8px; }.teacher-camera-placeholder small { color: var(--tech-dim); font-size: 7px; line-height: 1.35; }.teacher-camera-badge { position: absolute; top: 5px; left: 5px; padding: 3px 5px; border-radius: 5px; color: var(--tech-cyan); background: rgba(5,15,30,.75); font-size: 7px; }.teacher-camera-badge i { display: inline-block; width: 5px; height: 5px; margin-right: 3px; border-radius: 50%; background: #6de2ba; }
+.teacher-motion-actions { display: grid; align-content: start; gap: 6px; }.teacher-motion-copy { display: grid; gap: 3px; }.teacher-motion-copy span { color: var(--tech-muted); font-size: 8px; }.teacher-motion-copy small { color: var(--tech-dim); font-size: 7px; line-height: 1.4; }.teacher-speech-button { display: grid; gap: 2px; padding: 7px 8px; border: 1px solid rgba(102,239,230,.25); border-radius: 7px; color: var(--tech-cyan); background: rgba(102,239,230,.07); text-align: left; font-size: 8px; }.teacher-speech-button.active { color: #071321; border-color: transparent; background: linear-gradient(105deg, var(--tech-cyan), #9da2ff); }.teacher-speech-button small { opacity: .8; font-size: 7px; }.teacher-speech-transcript { max-height: 30px; overflow: auto; padding: 4px 6px; border-radius: 5px; color: var(--tech-muted); background: rgba(5,15,30,.6); font-size: 7px; line-height: 1.35; }
+.teacher-anomaly-log { display: grid; gap: 5px; margin-top: 8px; padding: 8px; border: 1px solid rgba(195, 139, 255, .18); border-radius: 9px; background: rgba(41, 25, 67, .28); }
+.teacher-anomaly-heading { display: flex; align-items: center; justify-content: space-between; color: var(--tech-muted); font-size: 8px; }
+.teacher-anomaly-heading b { color: #cda3ff; font-size: 7px; font-weight: 500; }
+.teacher-anomaly-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #cbbdde; font-size: 8px; line-height: 1.35; }
+.teacher-anomaly-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teacher-anomaly-item time { flex: 0 0 auto; color: var(--tech-dim); font-size: 7px; }

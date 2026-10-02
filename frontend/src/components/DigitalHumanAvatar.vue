@@ -9,11 +9,18 @@ const props = defineProps({
   monitoring: { type: Boolean, default: false },
   /** 数字人是否正在播报。 */
   speaking: { type: Boolean, default: false },
+  /** 当前实时状态，用于在数字人旁边展示听取/思考/播报阶段。 */
+  status: { type: String, default: 'idle' },
+  statusText: { type: String, default: '' },
+  /** 老师介入时的姿态关键点，来源于本地动作采集器。 */
+  pose: { type: Array, default: () => [] },
+  /** 是否将姿态关键点映射到 VRM 骨骼。 */
+  motionActive: { type: Boolean, default: false },
   /** 辅助功能标签中的角色名称。 */
   name: { type: String, default: '数字人教练' }
 })
 
-const emit = defineEmits(['facial-event', 'camera-state'])
+const emit = defineEmits(['facial-event', 'camera-state', 'motion-state', 'motion-pose'])
 const videoRef = ref(null)
 const cameraStream = ref(null)
 const cameraState = ref('idle')
@@ -34,7 +41,7 @@ const stateText = computed(() => {
   if (props.mode === 'CAMERA' && cameraState.value === 'requesting') return '正在接入摄像头'
   if (props.mode === 'CAMERA' && cameraState.value === 'denied') return '摄像头未授权'
   if (props.mode === 'CAMERA' && cameraState.value === 'unsupported') return '视频可用，识别不可用'
-  return props.speaking ? '正在播报' : '等待互动'
+  return props.statusText || (props.speaking ? '正在播报' : '等待互动')
 })
 
 function updateCameraState(state) {
@@ -175,7 +182,13 @@ onBeforeUnmount(stopCamera)
     <div class="digital-human-halo halo-two"></div>
     <div class="digital-human-scan"></div>
 
-    <VrmDigitalHuman v-if="mode !== 'CAMERA'" :mode="mode" :speaking="speaking" />
+    <VrmDigitalHuman
+      v-if="mode !== 'CAMERA'"
+      :mode="mode"
+      :speaking="speaking"
+      :pose="pose"
+      :motion-active="motionActive"
+    />
 
     <div v-else class="digital-human-camera" aria-hidden="true">
       <video ref="videoRef" class="digital-human-camera-video" autoplay playsinline muted></video>
@@ -190,5 +203,8 @@ onBeforeUnmount(stopCamera)
     </div>
 
     <div class="digital-human-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div v-if="mode !== 'CAMERA'" class="digital-human-live-status" :class="['phase-' + status, { speaking }]">
+      <i></i>{{ stateText }}
+    </div>
   </div>
 </template>

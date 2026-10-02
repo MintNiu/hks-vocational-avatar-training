@@ -1,0 +1,272 @@
+<script setup>
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+
+/**
+ * 老师介入模式的本地媒体采集器。
+ *
+ * 这里只把姿态关键点和老师语音转写文本交给父组件：视频帧不上传，
+ * 后续接入 WebRTC 时也可以把这个组件的媒体边界替换成房间发布器。
+ */
+const props = defineProps({
+  enabled: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['pose-update', 'camera-state', 'motion-event', 'teacher-speech', 'speech-state'])
+
+const videoRef = ref(null)
+const cameraState = ref('idle')
+const cameraError = ref('')
+const poseState = ref('idle')
+const speechState = ref('idle')
+const speechTranscript = ref('')
+const motionEventText = ref('')
+const speaking = ref(false)
+
+let stream = null
+let pose = null
+let poseFrame = null
+let poseBusy = false
+let lastPoseAt = 0
+let speechRecognition = null
+let lastMotionEventAt = 0
+
+const POSE_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js'
+const POSE_CDN_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/'
+
+function setCameraState(state) {
+  cameraState.value = state
+  emit('camera-state', state)
+}
+
+function emitMotionEvent(eventType, label) {
+  const now = Date.now()
+  if (now - lastMotionEventAt < 6000) return
+  lastMotionEventAt = now
+  motionEventText.value = label
+  emit('motion-event', {
+    eventType,
+    label,
+    occurredAt: new Date(now).toISOString()
+  })
+}
+
+function loadPoseScript() {
+  if (window.Pose) return Promise.resolve()
+  const existing = document.querySelector('script[data-hks-pose]')
+  if (existing) {
+    return new Promise((resolve, reject) => {
+      existing.addEventListener('load', resolve, { once: true })
+      existing.addEventListener('error', reject, { once: true })
+    })
+  }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = POSE_SCRIPT_URL
+    script.async = true
+    script.dataset.hksPose = 'true'
+    script.onload = resolve
+    script.onerror = reject
+    document.head.appendChild(script)
+  })
+}
+
+function handlePoseResult(results) {
+  const landmarks = results?.poseLandmarks || []
+  if (!landmarks.length) {
+    poseState.value = 'no-body'
+    emitMotionEvent('BODY_NOT_DETECTED', '未检测到老师全身，请退后并保持在镜头内')
+    emit('pose-update', [])
+    return
+  }
+  poseState.value = 'tracking'
+  motionEventText.value = ''
+  emit('pose-update', landmarks.map(point => ({
+    x: Number(point.x || 0),
+    y: Number(point.y || 0),
+    z: Number(point.z || 0),
+    visibility: Number(point.visibility ?? 1)
+  })))
+}
+
+async function poseLoop() {
+  if (!props.enabled || cameraState.value !== 'ready' || !pose || !videoRef.value) return
+  poseFrame = window.requestAnimationFrame(poseLoop)
+  const now = performance.now()
+  if (poseBusy || now - lastPoseAt < 66 || videoRef.value.readyState < 2) return
+  poseBusy = true
+  lastPoseAt = now
+  try {
+    await pose.send({ image: videoRef.value })
+  } catch {
+    poseState.value = 'error'
+    emitMotionEvent('POSE_ERROR', '姿态帧识别失败，正在等待下一帧')
+  } finally {
+    poseBusy = false
+  }
+}
+
+async function startPose() {
+  try {
+    await loadPoseScript()
+    if (!window.Pose) throw new Error('姿态模型不可用')
+    pose = new window.Pose({ locateFile: file => POSE_CDN_ROOT + file })
+    pose.setOptions({
+      modelComplexity: 0,
+      smoothLandmarks: true,
+      enableSegmentation: false,
+      minDetectionConfidence: 0.55,
+      minTrackingConfidence: 0.55
+    })
+    pose.onResults(handlePoseResult)
+    poseState.value = 'loading'
+    poseFrame = window.requestAnimationFrame(poseLoop)
+  } catch {
+    poseState.value = 'unavailable'
+    emitMotionEvent('POSE_UNAVAILABLE', '姿态模型暂不可用，摄像头仍可继续使用')
+  }
+}
+
+async function startCamera() {
+  if (!props.enabled) return
+  if (!navigator.mediaDevices?.getUserMedia) {
+    cameraError.value = '当前浏览器不支持摄像头访问'
+    setCameraState('denied')
+    return
+  }
+  stopCamera()
+  cameraError.value = ''
+  setCameraState('requesting')
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 960 }, height: { ideal: 540 }, facingMode: 'user' },
+      audio: false
+    })
+    setCameraState('ready')
+    await nextTick()
+    if (videoRef.value) {
+      videoRef.value.srcObject = stream
+      await videoRef.value.play().catch(() => {})
+    }
+    await startPose()
+  } catch (error) {
+    cameraError.value = error?.name === 'NotAllowedError'
+      ? '请允许摄像头后再开始老师介入'
+      : '摄像头暂时不可用，可先使用 AI 教学'
+    setCameraState('denied')
+  }
+}
+
+function stopSpeech() {
+  speechRecognition?.stop()
+  speechRecognition = null
+  speaking.value = false
+  speechState.value = 'idle'
+  emit('speech-state', 'idle')
+}
+
+function toggleSpeech() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+  if (!Recognition) {
+    speechState.value = 'unavailable'
+    emitMotionEvent('SPEECH_UNAVAILABLE', '当前浏览器不支持老师语音转写')
+    return
+  }
+  if (speechRecognition) {
+    stopSpeech()
+    return
+  }
+  const recognition = new Recognition()
+  recognition.lang = 'zh-CN'
+  recognition.continuous = true
+  recognition.interimResults = true
+  recognition.maxAlternatives = 1
+  recognition.onstart = () => {
+    speaking.value = true
+    speechState.value = 'listening'
+    emit('speech-state', 'listening')
+  }
+  recognition.onresult = event => {
+    let finalText = ''
+    let interimText = ''
+    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+      const text = event.results[index]?.[0]?.transcript || ''
+      if (event.results[index].isFinal) finalText += text
+      else interimText += text
+    }
+    const text = (finalText || interimText).trim()
+    if (text) speechTranscript.value = text
+    if (finalText.trim()) emit('teacher-speech', finalText.trim())
+  }
+  recognition.onerror = event => {
+    speechState.value = event.error === 'not-allowed' ? 'denied' : 'error'
+    emitMotionEvent('SPEECH_ERROR', '老师语音转写暂不可用，可继续使用动作映射')
+    stopSpeech()
+  }
+  recognition.onend = () => {
+    if (speechRecognition === recognition && speaking.value) {
+      window.setTimeout(() => {
+        if (speechRecognition === recognition && speaking.value) recognition.start()
+      }, 120)
+    }
+  }
+  speechRecognition = recognition
+  recognition.start()
+}
+
+function stopCamera() {
+  if (poseFrame) window.cancelAnimationFrame(poseFrame)
+  poseFrame = null
+  pose?.close?.()
+  pose = null
+  poseState.value = 'idle'
+  stream?.getTracks().forEach(track => track.stop())
+  stream = null
+  if (videoRef.value) videoRef.value.srcObject = null
+  stopSpeech()
+  emit('pose-update', [])
+  if (cameraState.value !== 'idle') setCameraState('idle')
+}
+
+watch(() => props.enabled, enabled => {
+  if (enabled) startCamera()
+  else stopCamera()
+}, { immediate: true })
+
+onBeforeUnmount(stopCamera)
+</script>
+
+<template>
+  <section class="teacher-motion-capture" :class="{ active: enabled }" aria-label="老师远程教学动作采集">
+    <div class="teacher-motion-heading">
+      <div>
+        <span class="eyebrow">REMOTE TEACHING</span>
+        <strong>老师介入 · 动作映射</strong>
+      </div>
+      <span class="teacher-motion-state" :class="poseState">
+        {{ poseState === 'tracking' ? '动作同步中' : poseState === 'loading' ? '姿态模型加载中' : poseState === 'unavailable' ? '动作模型不可用' : '等待老师入镜' }}
+      </span>
+    </div>
+    <div class="teacher-motion-body">
+      <div class="teacher-camera-stage">
+        <video ref="videoRef" autoplay muted playsinline></video>
+        <div v-if="cameraState !== 'ready'" class="teacher-camera-placeholder">
+          <span class="camera-fallback-orbit"></span>
+          <strong>{{ cameraState === 'requesting' ? '正在接入老师摄像头' : '老师摄像头待开启' }}</strong>
+          <small>{{ cameraError || '动作只在本机处理，视频不会上传' }}</small>
+        </div>
+        <div v-else class="teacher-camera-badge"><i></i> 本地视频 · {{ poseState === 'tracking' ? '全身识别' : '视频已连接' }}</div>
+      </div>
+      <div class="teacher-motion-actions">
+        <div class="teacher-motion-copy">
+          <span>老师动作会驱动右侧数字人</span>
+          <small>{{ motionEventText || '请保持全身在镜头内，动作会实时映射。' }}</small>
+        </div>
+        <button type="button" class="teacher-speech-button" :class="{ active: speaking }" @click="toggleSpeech">
+          <span>{{ speaking ? '结束讲解' : '开始讲解' }}</span>
+          <small>{{ speaking ? '语音转写后进入 MiniMax TTS' : '老师讲解将由数字人播报' }}</small>
+        </button>
+        <div v-if="speechTranscript" class="teacher-speech-transcript">{{ speechTranscript }}</div>
+      </div>
+    </div>
+  </section>
+</template>
