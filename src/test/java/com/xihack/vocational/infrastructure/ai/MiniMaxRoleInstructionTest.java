@@ -27,4 +27,14 @@ class MiniMaxRoleInstructionTest {
         assertThat(instruction)
                 .contains("一次只问一个问题", "不索要或复述", "家长或老师", "不对幼儿进行能力评分");
     }
+
+    @Test
+    void childSensitiveMessageShouldBeHandledBeforeCallingModel() {
+        assertThat(MiniMaxLlmGateway.childSafetyReply("我的电话是 13800138000"))
+                .contains("重要信息", "家长或老师");
+        assertThat(MiniMaxLlmGateway.childSafetyReply("我摔伤了，很害怕"))
+                .contains("马上告诉身边的家长或老师");
+        assertThat(MiniMaxLlmGateway.childSafetyReply("我喜欢小猫"))
+                .isNull();
+    }
 }

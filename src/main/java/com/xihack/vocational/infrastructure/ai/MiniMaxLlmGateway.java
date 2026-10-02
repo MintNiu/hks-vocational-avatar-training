@@ -47,6 +47,12 @@ public class MiniMaxLlmGateway implements LlmGateway {
     @Override
     public AvatarReply reply(ReplyContext context) {
         boolean childChat = "幼儿陪伴聊天".equals(context.scenarioName());
+        if (childChat) {
+            String safetyReply = childSafetyReply(context.userMessage());
+            if (safetyReply != null) {
+                return new AvatarReply(safetyReply, "CALM", "SAFETY_REDIRECT");
+            }
+        }
         String roleInstruction = roleInstruction(context.scenarioName());
         List<Map<String, String>> messages = new ArrayList<>();
         messages.add(Map.of(
@@ -99,6 +105,29 @@ public class MiniMaxLlmGateway implements LlmGateway {
                     """;
             default -> "你正在进行职业能力实训，请以场景中的服务对象身份回应学员，围绕训练目标提供有限、真实且可追问的信息。";
         };
+    }
+
+    /**
+     * 在调用模型前拦截幼儿隐私和求助信息，保证安全边界不依赖第三方模型的偶然输出。
+     *
+     * @param userMessage 幼儿本轮输入
+     * @return 安全引导语；普通聊天返回 null
+     */
+    static String childSafetyReply(String userMessage) {
+        if (userMessage == null || userMessage.isBlank()) {
+            return null;
+        }
+        String normalized = userMessage.replaceAll("\\s+", "").trim();
+        if (normalized.matches(".*\\d[\\d-]{6,}.*")
+                || containsAny(normalized, "我的电话", "电话号码", "手机号码", "微信号", "QQ号",
+                "家庭住址", "住址", "身份证", "密码", "我叫", "我的名字")) {
+            return "重要信息不要在这里说哦。请告诉身边的家长或老师。";
+        }
+        if (containsAny(normalized, "受伤", "流血", "疼", "生病", "不舒服", "害怕", "被欺负", "欺负我",
+                "打我", "危险", "陌生人", "走丢")) {
+            return "听起来你需要帮助。请马上告诉身边的家长或老师，和他们待在一起。";
+        }
+        return null;
     }
 
     private List<ConversationMessage> recentHistory(ReplyContext context) {
@@ -157,7 +186,7 @@ public class MiniMaxLlmGateway implements LlmGateway {
         return content.length() - 1;
     }
 
-    private boolean containsAny(String content, String... keywords) {
+    private static boolean containsAny(String content, String... keywords) {
         for (String keyword : keywords) {
             if (content.contains(keyword)) {
                 return true;

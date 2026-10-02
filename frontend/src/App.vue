@@ -852,7 +852,7 @@ onUnmounted(() => {
                 {{ teacherInterventionActive ? `老师介入 · ${motionStateText}` : 'AI 动作 · 回复语音驱动数字人' }}
               </div>
             </div>
-            <p>{{ teacherInterventionActive ? '老师声音先转写为文本，再由 MiniMax TTS 播报；老师动作仅在本机映射到数字人。' : avatarMode === 'REAL' ? '真人数字人采用本地 CC0 VRM 人形模型，和播报内容同步呈现眨眼、口型与呼吸动画。' : '我会根据你的回应，评估服务沟通和解决问题的能力。' }}</p>
+            <p>{{ teacherInterventionActive ? '老师声音先转写为文本，再由 MiniMax TTS 播报；老师动作仅在本机映射到数字人。' : avatarMode === 'REAL' ? '真人模式使用独立的 Three.js 人形模型，和播报内容同步呈现眨眼、口型、手势与步态。' : '我会根据你的回应，评估服务沟通和解决问题的能力。' }}</p>
             <TeacherMotionCapture
               v-if="isChildScenario"
               :enabled="teacherInterventionActive"
