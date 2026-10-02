@@ -1,0 +1,51 @@
+spring:
+  application:
+    name: vocational-avatar-training
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: "${HKS_DB_URL:jdbc:mysql://127.0.0.1:3306/vocational_training?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=10000&socketTimeout=30000}"
+    username: "${HKS_DB_USERNAME:root}"
+    password: "${HKS_DB_PASSWORD:}"
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # 远程数据库可能主动回收长时间空闲连接，连接池需主动保活并及时淘汰旧连接。
+      connection-timeout: 10000
+      validation-timeout: 5000
+      maximum-pool-size: 10
+      minimum-idle: 2
+      max-lifetime: 120000
+      keepalive-time: 30000
+      idle-timeout: 60000
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+  data:
+    redis:
+      host: "${HKS_REDIS_HOST:127.0.0.1}"
+      port: "${HKS_REDIS_PORT:6379}"
+      username: "${HKS_REDIS_USERNAME:}"
+      password: "${HKS_REDIS_PASSWORD:}"
+      database: "${HKS_REDIS_DATABASE:11}"
+      timeout: 5s
+      connect-timeout: 5s
+
+server:
+  port: 8080
+
+app:
+  ai:
+    provider: minimax
+    base-url: "${HKS_MINIMAX_BASE_URL:}"
+    api-key: "${HKS_MINIMAX_API_KEY:}"
+    model: "${HKS_MINIMAX_MODEL:MiniMax-M2.7}"
+    tts-enabled: "${HKS_MINIMAX_TTS_ENABLED:true}"
+    tts-model: "${HKS_MINIMAX_TTS_MODEL:speech-2.8-hd}"
+    tts-voice-id: "${HKS_MINIMAX_TTS_VOICE_ID:Chinese (Mandarin)_Warm_Girl}"
+    tts-speed: "${HKS_MINIMAX_TTS_SPEED:1}"
+    tts-volume: "${HKS_MINIMAX_TTS_VOLUME:1}"
+    tts-pitch: "${HKS_MINIMAX_TTS_PITCH:0}"
+  storage:
+    local-dir: ./data/uploads
