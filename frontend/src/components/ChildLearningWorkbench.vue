@@ -2,6 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 const API_PREFIX = '/api/v1'
+const props = defineProps({
+  /** all 展示班级管理；report 聚焦家长报告，但仍保留幼儿选择器。 */
+  focus: { type: String, default: 'all' }
+})
 const classes = ref([])
 const children = ref([])
 const selectedClassId = ref(null)
@@ -178,14 +182,14 @@ onMounted(loadClasses)
     <div class="teacher-panel-heading">
       <div>
         <span class="eyebrow">EARLY LEARNING</span>
-        <h2>幼儿教学管理</h2>
+        <h2>{{ props.focus === 'report' ? '家长查看报告' : '幼儿教学管理' }}</h2>
       </div>
       <span class="child-workbench-badge">演示扩展 · 无权限校验</span>
     </div>
 
     <div v-if="errorMessage" class="child-workbench-error">{{ errorMessage }}</div>
 
-    <div class="child-workbench-grid">
+    <div v-if="props.focus !== 'report'" class="child-workbench-grid">
       <div class="child-workbench-column">
         <div class="child-subheading"><strong>班级列表</strong><span>{{ classes.length }} 个班级</span></div>
         <div v-if="loading" class="child-workbench-empty">正在加载班级...</div>
@@ -226,6 +230,18 @@ onMounted(loadClasses)
 
     <div class="child-detail-toolbar">
       <div><span class="eyebrow">CHILD PROFILE</span><strong>{{ selectedChild?.name || '请选择幼儿' }}</strong></div>
+      <template v-if="props.focus === 'report'">
+        <label>班级
+          <select v-model="selectedClassId">
+            <option v-for="item in classes" :key="item.id" :value="item.id">{{ item.name }}</option>
+          </select>
+        </label>
+        <label>幼儿
+          <select v-model="selectedChildId" :disabled="!children.length">
+            <option v-for="item in children" :key="item.id" :value="item.id">{{ item.name }}</option>
+          </select>
+        </label>
+      </template>
       <label>家长编号 <input v-model="guardianId" placeholder="可选，用于报告关联校验" @keyup.enter="loadChildDetail" /></label>
       <button type="button" class="text-button" :disabled="!selectedChildId || loadingDetail" @click="loadChildDetail">刷新详情</button>
     </div>

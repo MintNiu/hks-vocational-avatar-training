@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import TeacherDashboard from './components/TeacherDashboard.vue'
 import StudentProgress from './components/StudentProgress.vue'
 import EcosystemWorkspace from './components/EcosystemWorkspace.vue'
+import ChildLearningPage from './components/ChildLearningPage.vue'
+import ParentReportPage from './components/ParentReportPage.vue'
 import DigitalHumanAvatar from './components/DigitalHumanAvatar.vue'
 import TeacherMotionCapture from './components/TeacherMotionCapture.vue'
 
@@ -288,6 +290,24 @@ function avatarGreeting(currentScenario) {
 function setAvatarMode(mode) {
   avatarMode.value = mode
   localStorage.setItem('hks-avatar-mode', mode)
+}
+
+// 远程教学使用现有幼儿数字人会话页，入口直接定位到 scenario 5，便于路演时一键展示
+// AI 动作/老师介入两个状态；不复制数字人状态和 TTS 逻辑，避免两套实现漂移。
+async function openRemoteTeaching() {
+  activeView.value = 'remote'
+  try {
+    if (!scenarios.value.length) await loadScenarios()
+    const childScenario = scenarios.value.find(item => item.id === 5)
+    if (childScenario) {
+      selectedScenarioId.value = childScenario.id
+      await startSession()
+    } else {
+      errorMessage.value = '当前服务未启用幼儿远程教学场景，请先在教师工作台启用。'
+    }
+  } catch (error) {
+    errorMessage.value = error.message
+  }
 }
 
 // 学员真人监看是独立窗口，点击后才申请摄像头权限。
@@ -647,6 +667,18 @@ onUnmounted(() => {
         <span class="nav-icon">练</span>
         <span><strong>学员实训</strong><small>进入数字人对话</small></span>
       </button>
+      <button class="workspace-nav" :class="{ active: activeView === 'remote' }" @click="openRemoteTeaching">
+        <span class="nav-icon remote">远</span>
+        <span><strong>数字人远程教学</strong><small>AI 动作 / 老师介入</small></span>
+      </button>
+      <button class="workspace-nav" :class="{ active: activeView === 'child-learning' }" @click="activeView = 'child-learning'">
+        <span class="nav-icon child">幼</span>
+        <span><strong>幼儿教学管理</strong><small>班级与幼儿记录</small></span>
+      </button>
+      <button class="workspace-nav" :class="{ active: activeView === 'parent-report' }" @click="activeView = 'parent-report'">
+        <span class="nav-icon parent">报</span>
+        <span><strong>家长查看报告</strong><small>聊天摘要与成长报告</small></span>
+      </button>
       <button class="workspace-nav" :class="{ active: activeView === 'teacher' }" @click="activeView = 'teacher'">
         <span class="nav-icon teacher">管</span>
         <span><strong>教师工作台</strong><small>查看训练数据</small></span>
@@ -657,11 +689,11 @@ onUnmounted(() => {
       </button>
       <button class="workspace-nav" :class="{ active: activeView === 'ecosystem' }" @click="activeView = 'ecosystem'">
         <span class="nav-icon ecosystem">链</span>
-        <span><strong>生态工作台</strong><small>内容分发与确权</small></span>
+        <span><strong>生态工作台</strong><small>演示扩展 · 内容分发</small></span>
       </button>
 
-      <div v-if="activeView === 'practice'" class="nav-label course-label">当前课程</div>
-      <div class="course-card active">
+      <div v-if="activeView === 'practice' || activeView === 'remote'" class="nav-label course-label">当前课程</div>
+      <div v-if="activeView === 'practice' || activeView === 'remote'" class="course-card active">
         <div class="course-icon">导</div>
         <div>
           <strong>{{ scenario.title }}</strong>
@@ -694,10 +726,12 @@ onUnmounted(() => {
     </aside>
 
     <main class="main-content">
-      <TeacherDashboard v-if="activeView === 'teacher'" @back-to-practice="activeView = 'practice'" />
+      <ChildLearningPage v-if="activeView === 'child-learning'" @back-to-practice="activeView = 'practice'" />
+      <ParentReportPage v-else-if="activeView === 'parent-report'" @back-to-practice="activeView = 'practice'" />
+      <TeacherDashboard v-else-if="activeView === 'teacher'" @back-to-practice="activeView = 'practice'" />
       <StudentProgress v-else-if="activeView === 'progress'" @back-to-practice="activeView = 'practice'" />
       <EcosystemWorkspace v-else-if="activeView === 'ecosystem'" @back-to-practice="activeView = 'practice'" />
-      <template v-else>
+      <template v-else-if="activeView === 'practice' || activeView === 'remote'">
       <header class="topbar">
         <div>
           <div class="breadcrumb">实训中心 <span>/</span> {{ scenario.title }}</div>

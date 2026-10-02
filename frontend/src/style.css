@@ -294,6 +294,9 @@ button { transition: color .25s ease, background .25s ease, border-color .25s ea
 .nav-icon.teacher { color: #ffbf7b; background: rgba(255, 183, 102, .1); border-color: rgba(255, 183, 102, .18); }
 .nav-icon.progress { color: #7bd5ff; background: rgba(93, 202, 255, .1); border-color: rgba(93, 202, 255, .18); }
 .nav-icon.ecosystem { color: var(--tech-violet); background: rgba(195, 139, 255, .1); border-color: rgba(195, 139, 255, .18); }
+.nav-icon.remote { color: #7ee8ff; background: rgba(102,239,230,.12); }
+.nav-icon.child { color: #f6c780; background: rgba(246,199,128,.12); }
+.nav-icon.parent { color: #cda3ff; background: rgba(195,139,255,.12); }
 .course-card.active {
   color: var(--tech-text);
   background: linear-gradient(105deg, rgba(91, 233, 225, .13), rgba(112, 128, 255, .1));
@@ -621,6 +624,16 @@ textarea::placeholder { color: var(--tech-dim); }
 .vrm-mode-3d .vrm-human-rim { border-style: dashed; opacity: .62; animation: humanSpin 18s linear infinite; }
 .vrm-mode-real .vrm-human-rim { width: 192px; height: 224px; border-color: rgba(201,216,255,.24); box-shadow: 0 0 32px rgba(126,145,255,.18), inset 0 0 22px rgba(255,255,255,.05); }
 
+/* 三种数字人模式使用独立渲染器：2D Canvas、3D VRM、真人风格 Three.js。 */
+.two-d-vtuber, .real-digital-human { position: relative; width: 232px; height: 250px; display: grid; place-items: end center; isolation: isolate; animation: humanFloat 4.5s ease-in-out infinite; }
+.two-d-vtuber::before, .real-digital-human::before { position: absolute; z-index: 0; width: 180px; height: 218px; content: ''; border: 1px solid rgba(102,239,230,.28); border-radius: 48% 48% 20% 20%; box-shadow: 0 0 28px rgba(102,239,230,.15), inset 0 0 22px rgba(102,239,230,.06); }
+.two-d-vtuber-canvas, .real-digital-human-canvas { position: relative; z-index: 2; width: 100%; height: 100%; display: block; outline: none; }
+.two-d-vtuber-canvas { filter: saturate(1.2) contrast(1.04) drop-shadow(0 0 13px rgba(102,239,230,.22)); }
+.real-digital-human-canvas { filter: saturate(.86) contrast(1.02) brightness(1.05) drop-shadow(0 12px 20px rgba(2,9,25,.48)); }
+.two-d-vtuber-label, .real-digital-human-label { position: absolute; z-index: 6; top: 14px; left: 14px; padding: 5px 7px; border: 1px solid rgba(102,239,230,.28); border-radius: 7px; color: #d6fffb; background: rgba(5,15,30,.68); font-size: 8px; backdrop-filter: blur(8px); }
+.real-digital-human-label { color: #ffe5dc; border-color: rgba(255,214,196,.3); }
+.two-d-vtuber.motion-active::before, .real-digital-human.motion-active::before { border-color: rgba(195,139,255,.5); box-shadow: 0 0 32px rgba(195,139,255,.2), inset 0 0 22px rgba(195,139,255,.08); }
+
 @keyframes humanFloat { 0%, 100% { transform: translateY(3px); } 50% { transform: translateY(-5px); } }
 @keyframes humanHalo { 0%, 100% { transform: scale(.94); opacity: .35; } 50% { transform: scale(1.07); opacity: .78; } }
 @keyframes humanSpin { to { transform: rotate(360deg); } }
@@ -661,6 +674,8 @@ textarea::placeholder { color: var(--tech-dim); }
 .teacher-anomaly-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #cbbdde; font-size: 8px; line-height: 1.35; }
 .teacher-anomaly-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .teacher-anomaly-item time { flex: 0 0 auto; color: var(--tech-dim); font-size: 7px; }
+.page-intro { margin: 0 0 15px; color: var(--tech-muted); font-size: 11px; line-height: 1.7; }
+.learning-page .teacher-content { padding-top: 24px; }
 
 /* 幼儿教学管理演示：班级、幼儿、聊天记录和家长报告保持在教师工作台同一条业务链路。 */
 .child-learning-workbench { margin-top: 17px; }
@@ -681,7 +696,7 @@ textarea::placeholder { color: var(--tech-dim); }
 .child-profile-avatar { color: #d5b3ff; background: rgba(195,139,255,.15); }
 .child-inline-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-top: 9px; }
 .child-inline-form-three { grid-template-columns: 1fr 1fr 1fr auto; }
-.child-inline-form input, .child-detail-toolbar input { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--tech-line); border-radius: 7px; outline: none; color: var(--tech-text); background: rgba(5,15,30,.48); font-size: 8px; }
+.child-inline-form input, .child-detail-toolbar input, .child-detail-toolbar select { width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--tech-line); border-radius: 7px; outline: none; color: var(--tech-text); background: rgba(5,15,30,.48); font-size: 8px; }
 .child-inline-form input:focus, .child-detail-toolbar input:focus { border-color: var(--tech-line-strong); }
 .child-inline-form input:disabled { opacity: .4; }
 .child-inline-form .add-scenario-button { padding: 7px 9px; white-space: nowrap; }
