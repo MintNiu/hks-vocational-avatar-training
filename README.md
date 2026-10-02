@@ -1,8 +1,8 @@
 # 职业数字人 AI 实训平台
 
-面向线下教培网点的零售导购与客服实训平台。首版闭环为：
+面向线下教培网点的零售导购与客服实训平台，同时覆盖幼儿陪伴聊天。首版闭环为：
 
-创建实训 → 学员与数字人对话 → AI 评分 → 生成学习报告
+创建实训 → 学员与数字人对话 → MiniMax TTS 播报 → AI 评分 → 生成学习报告
 
 同时提供 P6 生态工作台：数字人自动讲解脚本、多语言内容资产、线下网点交付标记、MCN 分发码、内容哈希确权和平台权益结算。
 
@@ -85,6 +85,10 @@ POST /api/v1/training-sessions
 
 {"userId": 1, "scenarioId": 1}
 
+幼儿场景可关联班级中的幼儿档案，`scenarioId` 使用 5：
+
+{"userId": 1, "scenarioId": 5, "childId": 1}
+
 发送学员消息：
 
 POST /api/v1/training-sessions/{sessionId}/messages
@@ -151,6 +155,15 @@ PUT /api/v1/teacher/scenarios/{scenarioId}
 
 {"name":"销售需求挖掘","jobRole":"零售导购","objective":"识别客户预算和使用场景并完成推荐","avatarName":"小宁"}
 
+幼教班级与家长报告：
+
+- `POST /api/v1/classes`、`GET /api/v1/classes`：创建和查看班级。
+- `POST /api/v1/classes/{classId}/children`、`GET /api/v1/classes/{classId}/children`：维护幼儿档案。
+- `GET /api/v1/children/{childId}/chat-records`：查看幼儿与数字人的聊天记录。
+- `GET /api/v1/children/{childId}/reports?guardianId=...`：按家长编号校验并查看成长报告。
+
+幼儿场景的异常动作只会写入报告反馈，不参与分数扣减；企业训练的真人监看事件仍按规则扣分。
+
 上传课程或数字人素材：
 
 POST /api/v1/assets
@@ -164,12 +177,15 @@ POST /api/v1/assets
 3. 点击“结束实训并查看报告”，查看四项能力评分和教练建议。
 4. 进入“我的学习档案”，回看历史实训和报告详情。
 5. 进入“教师工作台”，查看训练统计、维护场景和启停场景。
+6. 在教师工作台的“幼儿教学管理”中创建班级和幼儿，选择幼儿后查看聊天记录与家长报告。
 
 浏览器语音输入需要 Chrome 或 Edge 的 Web Speech API，并需要用户在浏览器中允许当前页面使用麦克风。
 
 语音输入采用明确的开始/结束双态，按钮再次点击即可停止，单次最长 60 秒并显示计时。未启用 `real-ai` 或 MiniMax TTS 不可用时，数字人播报才会回退到系统中文语音，页面会按浏览器实际提供的音色进行选择。
 
 启用 `real-ai` 后，数字人播报通过后端调用 MiniMax 官方同步 TTS 接口生成 MP3，前端只接收音频二进制，不暴露 API 密钥。默认使用 `speech-2.8-hd` 和 `Chinese (Mandarin)_Warm_Girl`，可通过 `HKS_MINIMAX_TTS_MODEL`、`HKS_MINIMAX_TTS_VOICE_ID`、`HKS_MINIMAX_TTS_SPEED`、`HKS_MINIMAX_TTS_VOLUME`、`HKS_MINIMAX_TTS_PITCH` 调整。接口只接受当前目录中的 MiniMax 系统音色，不接入声音克隆。TTS 音色目录接口为 `GET /api/v1/tts/voices`，合成接口为 `POST /api/v1/tts/synthesize`。未启用 `real-ai` 或 TTS 暂不可用时，前端自动回退到浏览器语音。
+
+幼儿场景数字人卡片提供“AI 动作”和“老师介入”两个状态。AI 动作使用本地 VRM 的呼吸、点头、眨眼和口型动画；老师介入会在独立窗口申请老师摄像头和麦克风，MediaPipe 在浏览器本地识别全身关键点并映射到数字人，老师语音经 Web Speech 转写后由 MiniMax TTS 播报。首版先完成本地闭环，视频帧不上传，WebRTC 远程房间作为后续扩展。
 
 P6 确权适配器当前使用内容哈希派生的可复现模拟链交易号，作为现场演示和验收证据；接入企业真实区块链或版权存证服务时替换 `CopyrightRegistry` 实现即可。权益结算当前落库为可审计演示台账，不直接触发真实支付。
 
