@@ -1,5 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import TwoDVtuber from './TwoDVtuber.vue'
+import RealDigitalHuman from './RealDigitalHuman.vue'
 import VrmDigitalHuman from './VrmDigitalHuman.vue'
 
 const props = defineProps({
@@ -182,9 +184,23 @@ onBeforeUnmount(stopCamera)
     <div class="digital-human-halo halo-two"></div>
     <div class="digital-human-scan"></div>
 
+    <TwoDVtuber
+      v-if="mode === '2D'"
+      :speaking="speaking"
+      :pose="pose"
+      :motion-active="motionActive"
+    />
+
     <VrmDigitalHuman
-      v-if="mode !== 'CAMERA'"
+      v-else-if="mode === '3D'"
       :mode="mode"
+      :speaking="speaking"
+      :pose="pose"
+      :motion-active="motionActive"
+    />
+
+    <RealDigitalHuman
+      v-else-if="mode === 'REAL'"
       :speaking="speaking"
       :pose="pose"
       :motion-active="motionActive"

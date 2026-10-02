@@ -142,6 +142,15 @@ function applyTeacherPose() {
     restoreBonePose()
     return
   }
+  // 老师介入时先清掉上一帧 AI 步态留下的 x/y 旋转，再应用老师姿态，
+  // 避免切换模式后腿部残留 AI 摆动造成映射偏差。
+  baseBoneRotations.forEach((rotation, name) => {
+    const bone = getBone(name)
+    if (!bone) return
+    bone.rotation.x = rotation.x
+    bone.rotation.y = rotation.y
+    bone.rotation.z = rotation.z
+  })
   const nose = posePoint(0)
   const leftShoulder = posePoint(11)
   const rightShoulder = posePoint(12)
@@ -185,17 +194,57 @@ function applyAiMotion(elapsed) {
   const head = getBone('head')
   const neck = getBone('neck')
   const chest = getBone('chest')
+  const leftUpperArm = getBone('leftUpperArm')
+  const leftLowerArm = getBone('leftLowerArm')
+  const rightUpperArm = getBone('rightUpperArm')
+  const rightLowerArm = getBone('rightLowerArm')
+  const leftUpperLeg = getBone('leftUpperLeg')
+  const leftLowerLeg = getBone('leftLowerLeg')
+  const rightUpperLeg = getBone('rightUpperLeg')
+  const rightLowerLeg = getBone('rightLowerLeg')
   const headBase = baseBoneRotations.get('head')
   const neckBase = baseBoneRotations.get('neck')
   const chestBase = baseBoneRotations.get('chest')
+  const leftUpperBase = baseBoneRotations.get('leftUpperArm')
+  const leftLowerBase = baseBoneRotations.get('leftLowerArm')
+  const rightUpperBase = baseBoneRotations.get('rightUpperArm')
+  const rightLowerBase = baseBoneRotations.get('rightLowerArm')
+  const leftUpperLegBase = baseBoneRotations.get('leftUpperLeg')
+  const leftLowerLegBase = baseBoneRotations.get('leftLowerLeg')
+  const rightUpperLegBase = baseBoneRotations.get('rightUpperLeg')
+  const rightLowerLegBase = baseBoneRotations.get('rightLowerLeg')
   const level = props.speaking ? 1 : .32
   const nod = Math.sin(elapsed * (props.speaking ? 2.7 : 1.25)) * .035 * level
+  // VRM 的部分模型四肢默认接近垂直，给肩膀和前臂加入反向小幅手势，
+  // 让 AI 模式也有可见的四肢反馈，而不是只有头部点动。
+  const gesture = Math.sin(elapsed * (props.speaking ? 3.1 : 1.15)) * .16 * level
+  const gait = Math.sin(elapsed * (props.speaking ? 3.8 : 1.45)) * .1 * level
   if (head && headBase) {
     head.rotation.x = headBase.x + nod
     head.rotation.z = headBase.z + Math.sin(elapsed * .9) * .018 * level
   }
   if (neck && neckBase) neck.rotation.x = neckBase.x + nod * .35
   if (chest && chestBase) chest.rotation.y = chestBase.y + Math.sin(elapsed * 1.3) * .012 * level
+  if (leftUpperArm && leftUpperBase) leftUpperArm.rotation.z = leftUpperBase.z + gesture
+  if (leftLowerArm && leftLowerBase) leftLowerArm.rotation.z = leftLowerBase.z - gesture * 1.4
+  if (rightUpperArm && rightUpperBase) rightUpperArm.rotation.z = rightUpperBase.z - gesture
+  if (rightLowerArm && rightLowerBase) rightLowerArm.rotation.z = rightLowerBase.z + gesture * 1.4
+  if (leftUpperLeg && leftUpperLegBase) {
+    leftUpperLeg.rotation.z = leftUpperLegBase.z + gait
+    leftUpperLeg.rotation.x = leftUpperLegBase.x + gait * .35
+  }
+  if (leftLowerLeg && leftLowerLegBase) {
+    leftLowerLeg.rotation.z = leftLowerLegBase.z - gait * 1.2
+    leftLowerLeg.rotation.x = leftLowerLegBase.x - gait * .28
+  }
+  if (rightUpperLeg && rightUpperLegBase) {
+    rightUpperLeg.rotation.z = rightUpperLegBase.z - gait
+    rightUpperLeg.rotation.x = rightUpperLegBase.x - gait * .35
+  }
+  if (rightLowerLeg && rightLowerLegBase) {
+    rightLowerLeg.rotation.z = rightLowerLegBase.z + gait * 1.2
+    rightLowerLeg.rotation.x = rightLowerLegBase.x + gait * .28
+  }
 }
 
 function animate() {

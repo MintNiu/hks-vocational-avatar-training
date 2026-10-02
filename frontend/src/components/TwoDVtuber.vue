@@ -1,0 +1,237 @@
+<script setup>
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+
+const props = defineProps({
+  speaking: { type: Boolean, default: false },
+  pose: { type: Array, default: () => [] },
+  motionActive: { type: Boolean, default: false },
+  mouthLevel: { type: Number, default: 0 }
+})
+
+const canvasRef = ref(null)
+let context
+let animationFrame
+let startedAt = 0
+
+function point(index, width, height) {
+  const item = props.pose?.[index]
+  if (!item || item.visibility < .38) return null
+  return { x: (1 - item.x) * width, y: item.y * height }
+}
+
+function limbAngle(start, end, width, height, fallback) {
+  const from = point(start, width, height)
+  const to = point(end, width, height)
+  if (!from || !to) return fallback
+  return Math.atan2(to.y - from.y, to.x - from.x)
+}
+
+function roundRect(ctx, x, y, width, height, radius) {
+  const r = Math.min(radius, width / 2, height / 2)
+  ctx.beginPath()
+  ctx.roundRect(x, y, width, height, r)
+}
+
+function drawLimb(ctx, start, length, angle, width, color, highlight) {
+  ctx.save()
+  ctx.translate(start.x, start.y)
+  ctx.rotate(angle)
+  const gradient = ctx.createLinearGradient(0, -width / 2, 0, width / 2)
+  gradient.addColorStop(0, highlight)
+  gradient.addColorStop(1, color)
+  ctx.fillStyle = gradient
+  roundRect(ctx, 0, -width / 2, length, width, width / 2)
+  ctx.fill()
+  ctx.restore()
+}
+
+function drawFrame(timestamp) {
+  animationFrame = window.requestAnimationFrame(drawFrame)
+  if (!context || !canvasRef.value) return
+  const elapsed = (timestamp - startedAt) / 1000
+  const canvas = canvasRef.value
+  const width = canvas.clientWidth || 232
+  const height = canvas.clientHeight || 250
+  const ratio = Math.min(window.devicePixelRatio || 1, 2)
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+    canvas.width = Math.round(width * ratio)
+    canvas.height = Math.round(height * ratio)
+  }
+  context.setTransform(ratio, 0, 0, ratio, 0, 0)
+  context.clearRect(0, 0, width, height)
+
+  const cx = width / 2
+  const talking = props.speaking
+  const breath = Math.sin(elapsed * 1.5) * 2.1
+  const blink = Math.sin(elapsed * .62) > .995 || Math.sin(elapsed * .62 + 1.7) > .998
+  const headY = 78 + breath
+  const headRadius = Math.min(width * .27, 62)
+
+  // 发光圆环和扫描线让平面 Vtuber 保持与其他模式一致的科技舞台语言。
+  context.save()
+  context.strokeStyle = 'rgba(102,239,230,.27)'
+  context.lineWidth = 1
+  context.setLineDash([3, 5])
+  context.beginPath()
+  context.arc(cx, 112, Math.min(width * .42, 96), 0, Math.PI * 2)
+  context.stroke()
+  context.restore()
+
+  const shoulderY = 158 + breath
+  const leftShoulder = { x: cx - 39, y: shoulderY }
+  const rightShoulder = { x: cx + 39, y: shoulderY }
+  const teacherLeftUpper = limbAngle(11, 13, width, height, Math.PI * .65)
+  const teacherLeftLower = limbAngle(13, 15, width, height, Math.PI * .45)
+  const teacherRightUpper = limbAngle(12, 14, width, height, Math.PI * .35)
+  const teacherRightLower = limbAngle(14, 16, width, height, Math.PI * .55)
+  const teacherLeftUpperLeg = limbAngle(23, 25, width, height, Math.PI * .5)
+  const teacherLeftLowerLeg = limbAngle(25, 27, width, height, Math.PI * .5)
+  const teacherRightUpperLeg = limbAngle(24, 26, width, height, Math.PI * .5)
+  const teacherRightLowerLeg = limbAngle(26, 28, width, height, Math.PI * .5)
+  const nose = point(0, width, height)
+  const teacherShoulderLeft = point(11, width, height)
+  const teacherShoulderRight = point(12, width, height)
+  const teacherHeadTilt = props.motionActive && nose && teacherShoulderLeft && teacherShoulderRight
+    ? Math.max(-.28, Math.min(.28, (teacherShoulderLeft.y - teacherShoulderRight.y) * .012))
+    : Math.sin(elapsed * .8) * .018
+  const aiWave = talking ? Math.sin(elapsed * 4.2) * .18 : Math.sin(elapsed * 1.1) * .06
+  const leftUpper = props.motionActive ? teacherLeftUpper : Math.PI * .66 + aiWave
+  const leftLower = props.motionActive ? teacherLeftLower : Math.PI * .52 - aiWave * 1.2
+  const rightUpper = props.motionActive ? teacherRightUpper : Math.PI * .34 - aiWave
+  const rightLower = props.motionActive ? teacherRightLower : Math.PI * .5 + aiWave * 1.2
+  const gait = Math.sin(elapsed * (talking ? 3.8 : 1.5)) * (talking ? .16 : .07)
+  const leftUpperLeg = props.motionActive ? teacherLeftUpperLeg : Math.PI * .5 + gait
+  const leftLowerLeg = props.motionActive ? teacherLeftLowerLeg : Math.PI * .5 - gait * 1.35
+  const rightUpperLeg = props.motionActive ? teacherRightUpperLeg : Math.PI * .5 - gait
+  const rightLowerLeg = props.motionActive ? teacherRightLowerLeg : Math.PI * .5 + gait * 1.35
+
+  // 躯干和外套。
+  context.save()
+  context.translate(0, breath)
+  const jacket = context.createLinearGradient(cx - 76, 174, cx + 76, 244)
+  jacket.addColorStop(0, '#153b6d')
+  jacket.addColorStop(.5, '#397aa6')
+  jacket.addColorStop(1, '#152447')
+  context.fillStyle = jacket
+  roundRect(context, cx - 77, 164, 154, 91, 30)
+  context.fill()
+  context.strokeStyle = 'rgba(102,239,230,.65)'
+  context.lineWidth = 1.5
+  context.stroke()
+  context.fillStyle = '#0b1a36'
+  context.beginPath()
+  context.moveTo(cx - 17, 164)
+  context.lineTo(cx, 190)
+  context.lineTo(cx + 17, 164)
+  context.closePath()
+  context.fill()
+  context.restore()
+
+  // 2D Vtuber 仍以半身构图为主，但在底部保留可见双腿；AI 播报时
+  // 交替摆腿，老师介入时使用 MediaPipe 的髋-膝-踝角度覆盖默认步态。
+  const leftHip = { x: cx - 25, y: 222 }
+  const rightHip = { x: cx + 25, y: 222 }
+  drawLimb(context, leftHip, 25, leftUpperLeg, 14, '#172f5b', '#5c83c7')
+  drawLimb(context, { x: leftHip.x + Math.cos(leftUpperLeg) * 23, y: leftHip.y + Math.sin(leftUpperLeg) * 23 }, 22, leftLowerLeg, 12, '#1a396b', '#7a9df0')
+  drawLimb(context, rightHip, 25, rightUpperLeg, 14, '#172f5b', '#5c83c7')
+  drawLimb(context, { x: rightHip.x + Math.cos(rightUpperLeg) * 23, y: rightHip.y + Math.sin(rightUpperLeg) * 23 }, 22, rightLowerLeg, 12, '#1a396b', '#7a9df0')
+
+  drawLimb(context, leftShoulder, 49, leftUpper, 20, '#1a4b7e', '#67dce0')
+  drawLimb(context, { x: leftShoulder.x + Math.cos(leftUpper) * 45, y: leftShoulder.y + Math.sin(leftUpper) * 45 }, 40, leftLower, 17, '#234c8a', '#7f9bff')
+  drawLimb(context, rightShoulder, 49, rightUpper, 20, '#1a4b7e', '#67dce0')
+  drawLimb(context, { x: rightShoulder.x + Math.cos(rightUpper) * 45, y: rightShoulder.y + Math.sin(rightUpper) * 45 }, 40, rightLower, 17, '#234c8a', '#7f9bff')
+
+  // 脖子和脸。老师介入时，头部倾角也跟随关键点轻微变化。
+  context.save()
+  context.translate(cx, headY)
+  context.rotate(teacherHeadTilt)
+  context.translate(-cx, -headY)
+  context.fillStyle = '#d99487'
+  roundRect(context, cx - 17, headY + 42, 34, 38, 12)
+  context.fill()
+  const skin = context.createRadialGradient(cx - 20, headY - 22, 5, cx, headY, headRadius * 1.15)
+  skin.addColorStop(0, '#ffe2cf')
+  skin.addColorStop(.66, '#f3b7aa')
+  skin.addColorStop(1, '#bd7080')
+  context.fillStyle = skin
+  context.beginPath()
+  context.ellipse(cx, headY, headRadius, headRadius * 1.13, 0, 0, Math.PI * 2)
+  context.fill()
+
+  // 头发、耳机和科技高光。
+  context.fillStyle = '#182b58'
+  context.beginPath()
+  context.ellipse(cx - 3, headY - headRadius * .63, headRadius * 1.04, headRadius * .52, -.12, Math.PI, Math.PI * 2)
+  context.fill()
+  context.fillStyle = '#263f78'
+  context.beginPath()
+  context.moveTo(cx - headRadius, headY - 4)
+  context.quadraticCurveTo(cx - headRadius * .98, headY + 52, cx - headRadius * .7, headY + 56)
+  context.lineTo(cx - headRadius * .52, headY + 18)
+  context.closePath()
+  context.fill()
+  context.strokeStyle = '#66efe6'
+  context.lineWidth = 2
+  context.beginPath()
+  context.arc(cx, headY, headRadius * 1.2, Math.PI * 1.12, Math.PI * 1.82)
+  context.stroke()
+
+  const eyeY = headY - 2
+  const eyeScale = blink ? .08 : 1
+  for (const eyeX of [cx - 23, cx + 23]) {
+    context.save()
+    context.translate(eyeX, eyeY)
+    context.scale(1, eyeScale)
+    context.fillStyle = '#fff7ef'
+    context.beginPath()
+    context.ellipse(0, 0, 14, 9, 0, 0, Math.PI * 2)
+    context.fill()
+    context.fillStyle = '#172e62'
+    context.beginPath()
+    context.arc(0, 1, 5, 0, Math.PI * 2)
+    context.fill()
+    context.fillStyle = '#66efe6'
+    context.beginPath()
+    context.arc(1, 0, 2.1, 0, Math.PI * 2)
+    context.fill()
+    context.restore()
+  }
+  context.strokeStyle = 'rgba(158,75,94,.7)'
+  context.lineWidth = 2
+  context.beginPath()
+  context.moveTo(cx, headY + 2)
+  context.lineTo(cx - 3, headY + 18)
+  context.quadraticCurveTo(cx + 1, headY + 22, cx + 7, headY + 19)
+  context.stroke()
+
+  const mouth = talking ? 5 + (props.mouthLevel > .02 ? props.mouthLevel * 8 : Math.abs(Math.sin(elapsed * 13)) * 5) : 1.5
+  context.fillStyle = '#8d4058'
+  context.beginPath()
+  context.ellipse(cx, headY + 31, 15, mouth, 0, 0, Math.PI * 2)
+  context.fill()
+  context.restore()
+
+  context.fillStyle = '#66efe6'
+  for (let index = 0; index < 4; index += 1) {
+    const barHeight = 6 + Math.abs(Math.sin(elapsed * 5 + index)) * 12 * (talking ? 1 : .4)
+    context.fillRect(width - 38 + index * 7, height - 36 - barHeight, 4, barHeight)
+  }
+}
+
+onMounted(() => {
+  context = canvasRef.value?.getContext('2d')
+  startedAt = performance.now()
+  animationFrame = window.requestAnimationFrame(drawFrame)
+})
+
+onBeforeUnmount(() => {
+  if (animationFrame) window.cancelAnimationFrame(animationFrame)
+})
+</script>
+
+<template>
+  <div class="two-d-vtuber" :class="{ 'is-speaking': speaking, 'motion-active': motionActive }">
+    <canvas ref="canvasRef" class="two-d-vtuber-canvas" aria-label="2D Vtuber 数字人"></canvas>
+    <span class="two-d-vtuber-label">{{ motionActive ? '老师动作同步' : 'AI 动作' }}</span>
+  </div>
+</template>
