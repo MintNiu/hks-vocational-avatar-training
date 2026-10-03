@@ -1058,27 +1058,28 @@ onUnmounted(() => {
 
           <div class="panel-card score-card">
             <div class="panel-heading">
-              <span>能力雷达</span>
-              <span class="score-caption">{{ report ? '本次得分' : '完成后生成' }}</span>
+              <span>{{ isChildScenario ? '课堂记录' : '能力雷达' }}</span>
+              <span class="score-caption">{{ report ? (isChildScenario ? '仅记录，不评分' : '本次得分') : '完成后生成' }}</span>
             </div>
-            <div v-if="report" class="score-list">
+            <div v-if="report && !isChildScenario" class="score-list">
               <div><span>需求理解</span><b>{{ report.requirementUnderstanding }}</b><em><i :style="{ width: report.requirementUnderstanding + '%' }"></i></em></div>
               <div><span>沟通表达</span><b>{{ report.communication }}</b><em><i :style="{ width: report.communication + '%' }"></i></em></div>
               <div><span>服务态度</span><b>{{ report.serviceAttitude }}</b><em><i :style="{ width: report.serviceAttitude + '%' }"></i></em></div>
               <div><span>成交能力</span><b>{{ report.conversionAbility }}</b><em><i :style="{ width: report.conversionAbility + '%' }"></i></em></div>
             </div>
-            <div v-else class="empty-score">
-              <div class="score-ring">--</div>
-              <span>完成本次实训后<br />查看能力分析</span>
+            <div v-else class="empty-score" :class="{ 'child-record-only': isChildScenario }">
+              <div class="score-ring">{{ isChildScenario ? '记' : '--' }}</div>
+              <span v-if="isChildScenario">{{ report ? '课堂反馈已记录' : '完成课堂后查看记录' }}<br />幼儿场景只记录异常，不参与能力评分</span>
+              <span v-else>完成本次实训后<br />查看能力分析</span>
             </div>
-            <div v-if="report" class="total-score">
+            <div v-if="report && !isChildScenario" class="total-score">
               <span>综合得分</span>
               <strong>{{ report.totalScore }}</strong>
             </div>
           </div>
 
           <div v-if="report" class="panel-card feedback-card">
-            <div class="panel-heading"><span>教练建议</span></div>
+            <div class="panel-heading"><span>{{ isChildScenario ? '课堂反馈记录' : '教练建议' }}</span></div>
             <ul>
               <li v-for="(item, index) in report.feedback" :key="index">{{ item }}</li>
             </ul>
