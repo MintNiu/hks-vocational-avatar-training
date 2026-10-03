@@ -185,7 +185,9 @@ POST /api/v1/assets
 
 启用 `real-ai` 后，数字人播报通过后端调用 MiniMax 官方同步 TTS 接口生成 MP3，前端只接收音频二进制，不暴露 API 密钥。默认使用 `speech-2.8-hd` 和 `Chinese (Mandarin)_Warm_Girl`，可通过 `HKS_MINIMAX_TTS_MODEL`、`HKS_MINIMAX_TTS_VOICE_ID`、`HKS_MINIMAX_TTS_SPEED`、`HKS_MINIMAX_TTS_VOLUME`、`HKS_MINIMAX_TTS_PITCH` 调整。接口只接受当前目录中的 MiniMax 系统音色，不接入声音克隆。TTS 音色目录接口为 `GET /api/v1/tts/voices`，合成接口为 `POST /api/v1/tts/synthesize`。未启用 `real-ai` 或 TTS 暂不可用时，前端自动回退到浏览器语音。
 
-幼儿场景数字人卡片提供“AI 动作”和“老师介入”两个状态。AI 动作使用本地 VRM 的呼吸、点头、眨眼和口型动画；老师介入会在独立窗口申请老师摄像头和麦克风，MediaPipe 在浏览器本地识别全身关键点并映射到数字人，老师语音经 Web Speech 转写后由 MiniMax TTS 播报。首版先完成本地闭环，视频帧不上传，WebRTC 远程房间作为后续扩展。
+MiniMax 音频播放时，浏览器通过 Web Audio API 在本地计算 RMS 音频能量，并传给当前数字人渲染器驱动口型；Web Audio 不可用时保留节奏口型动画。页面状态按“理解回答 → 数字人回复 → 准备播报 → 正在播报 → 等待回答”变化。
+
+幼儿场景数字人卡片提供“AI 动作”和“老师介入”两个状态。2D Vtuber、3D VRM 和真人风格 Three.js 使用三套独立渲染器，均有手臂和腿部动作。AI 动作使用本地动画；老师介入会在独立窗口申请老师摄像头和麦克风，页面分别显示摄像头、麦克风、姿态识别和动作同步状态，MediaPipe 在浏览器本地识别全身关键点并映射到数字人，老师语音经 Web Speech 转写后由 MiniMax TTS 播报。首版先完成本地闭环，视频帧不上传，WebRTC 远程房间作为后续扩展。
 
 P6 确权适配器当前使用内容哈希派生的可复现模拟链交易号，作为现场演示和验收证据；接入企业真实区块链或版权存证服务时替换 `CopyrightRegistry` 实现即可。权益结算当前落库为可审计演示台账，不直接触发真实支付。
 
