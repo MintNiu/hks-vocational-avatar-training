@@ -34,6 +34,7 @@ const monitorInFlight = ref(false)
 const detectorUnsupportedReported = ref(false)
 const lastEventAt = new Map()
 let faceDetector = null
+let cameraRequestId = 0
 
 const modeLabel = computed(() => ({
   '2D': '2D Vtuber',
@@ -61,6 +62,7 @@ function stopMonitor() {
 }
 
 function stopCamera() {
+  cameraRequestId += 1
   stopMonitor()
   cameraStream.value?.getTracks().forEach(track => track.stop())
   cameraStream.value = null
@@ -140,14 +142,20 @@ async function startCamera() {
     return
   }
   stopCamera()
+  const requestId = ++cameraRequestId
   cameraError.value = ''
   detectorUnsupportedReported.value = false
   updateCameraState('requesting')
   try {
-    cameraStream.value = await navigator.mediaDevices.getUserMedia({
+    const nextStream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 720 }, height: { ideal: 720 }, facingMode: 'user' },
       audio: false
     })
+    if (props.mode !== 'CAMERA' || !props.monitoring || requestId !== cameraRequestId) {
+      nextStream.getTracks().forEach(track => track.stop())
+      return
+    }
+    cameraStream.value = nextStream
     updateCameraState('ready')
     await nextTick()
     if (videoRef.value) {
@@ -156,6 +164,7 @@ async function startCamera() {
     }
     scheduleMonitor()
   } catch (error) {
+    if (props.mode !== 'CAMERA' || !props.monitoring || requestId !== cameraRequestId) return
     cameraError.value = error?.name === 'NotAllowedError'
       ? '请允许当前页面使用摄像头，再切换一次真人监看'
       : '摄像头暂时不可用，可继续使用其他数字人模式'

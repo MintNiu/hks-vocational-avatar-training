@@ -37,6 +37,7 @@ let poseBusy = false
 let lastPoseAt = 0
 let speechRecognition = null
 let lastMotionEventAt = 0
+let cameraRequestId = 0
 
 const POSE_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js'
 const POSE_CDN_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/'
@@ -142,13 +143,19 @@ async function startCamera() {
     return
   }
   stopCamera()
+  const requestId = ++cameraRequestId
   cameraError.value = ''
   setCameraState('requesting')
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    const nextStream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 960 }, height: { ideal: 540 }, facingMode: 'user' },
       audio: false
     })
+    if (!props.enabled || requestId !== cameraRequestId) {
+      nextStream.getTracks().forEach(track => track.stop())
+      return
+    }
+    stream = nextStream
     setCameraState('ready')
     await nextTick()
     if (videoRef.value) {
@@ -157,6 +164,7 @@ async function startCamera() {
     }
     await startPose()
   } catch (error) {
+    if (!props.enabled || requestId !== cameraRequestId) return
     cameraError.value = error?.name === 'NotAllowedError'
       ? '请允许摄像头后再开始老师介入'
       : '摄像头暂时不可用，可先使用 AI 教学'
@@ -222,6 +230,7 @@ function toggleSpeech() {
 }
 
 function stopCamera() {
+  cameraRequestId += 1
   if (poseFrame) window.cancelAnimationFrame(poseFrame)
   poseFrame = null
   pose?.close?.()

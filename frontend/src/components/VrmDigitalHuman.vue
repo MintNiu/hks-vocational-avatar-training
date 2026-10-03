@@ -249,8 +249,8 @@ function applyAiMotion(elapsed) {
 
 function animate() {
   animationFrame = requestAnimationFrame(animate)
-  const elapsed = clock.getElapsedTime()
   const delta = clock.getDelta()
+  const elapsed = clock.elapsedTime
   if (vrm) {
     vrm.scene.position.y = baseY + Math.sin(elapsed * 1.3) * .018
     applyTeacherPose()
