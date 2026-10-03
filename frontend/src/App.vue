@@ -720,6 +720,7 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
@@ -730,7 +731,8 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="nav-label">工作空间</div>
+      <div class="sidebar-context"><i></i><span>演示现场</span><b>LIVE</b></div>
+      <div class="nav-label">核心训练</div>
       <button class="workspace-nav" :class="{ active: activeView === 'practice' }" @click="activeView = 'practice'">
         <span class="nav-icon">练</span>
         <span><strong>学员实训</strong><small>进入数字人对话</small></span>
@@ -739,6 +741,7 @@ onUnmounted(() => {
         <span class="nav-icon remote">远</span>
         <span><strong>数字人远程教学</strong><small>AI 动作 / 老师介入</small></span>
       </button>
+      <div class="nav-label nav-label-secondary">教学协同</div>
       <button class="workspace-nav" :class="{ active: activeView === 'child-learning' }" @click="activeView = 'child-learning'">
         <span class="nav-icon child">幼</span>
         <span><strong>幼儿教学管理</strong><small>班级与幼儿记录</small></span>
@@ -747,6 +750,7 @@ onUnmounted(() => {
         <span class="nav-icon parent">报</span>
         <span><strong>家长查看报告</strong><small>聊天摘要与成长报告</small></span>
       </button>
+      <div class="nav-label nav-label-secondary">数据与扩展</div>
       <button class="workspace-nav" :class="{ active: activeView === 'teacher' }" @click="activeView = 'teacher'">
         <span class="nav-icon teacher">管</span>
         <span><strong>教师工作台</strong><small>查看训练数据</small></span>
@@ -793,7 +797,7 @@ onUnmounted(() => {
       </div>
     </aside>
 
-    <main class="main-content">
+    <main id="main-content" class="main-content">
       <ChildLearningPage v-if="activeView === 'child-learning'" @back-to-practice="activeView = 'practice'" />
       <ParentReportPage v-else-if="activeView === 'parent-report'" @back-to-practice="activeView = 'practice'" />
       <TeacherDashboard v-else-if="activeView === 'teacher'" @back-to-practice="activeView = 'practice'" />
@@ -810,6 +814,18 @@ onUnmounted(() => {
           <button class="outline-button" @click="startSession">重新开始</button>
         </div>
       </header>
+
+      <div class="roadshow-statusbar" aria-label="路演演示状态">
+        <div class="roadshow-context">
+          <span class="eyebrow">LIVE DEMO / {{ isChildScenario ? 'REMOTE CLASSROOM' : 'VOCATIONAL TRAINING' }}</span>
+          <strong>{{ isChildScenario ? '幼儿对话与动作映射' : '数字人实训闭环' }}</strong>
+        </div>
+        <div class="roadshow-signals" aria-label="系统能力状态">
+          <span class="signal-chip active"><i></i><b>MiniMax TTS</b><em>已连接</em></span>
+          <span class="signal-chip"><i></i><b>{{ isChildScenario ? '动作映射' : 'AI 评估' }}</b><em>本地实时</em></span>
+          <span class="signal-chip"><i></i><b>{{ isChildScenario ? '异常记录' : '真人监看' }}</b><em>{{ isChildScenario ? '不扣分' : '可选开启' }}</em></span>
+        </div>
+      </div>
 
       <section class="workspace">
         <div class="chat-column">
@@ -830,7 +846,7 @@ onUnmounted(() => {
           <div ref="chatPanel" class="chat-panel">
             <div v-if="booting" class="loading-state">
               <span class="loader"></span>
-              正在准备实训场景...
+              正在准备实训场景…
             </div>
             <template v-else>
               <div class="time-label">今天 {{ new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</div>
@@ -857,7 +873,8 @@ onUnmounted(() => {
             <textarea
               v-model="input"
               :disabled="!isActive || loading"
-              placeholder="输入你对顾客的回应..."
+              placeholder="输入你对顾客的回应…"
+              aria-label="输入回应内容"
               @input="inputType = 'TEXT'"
               @keydown.enter.exact.prevent="sendMessage"
             ></textarea>
@@ -870,7 +887,7 @@ onUnmounted(() => {
                 <option v-for="voice in voiceOptions" :key="voice.name" :value="voice.name">浏览器：{{ voice.name }}</option>
               </select>
               <button class="voice-preview-button" :disabled="ttsLoading || (!ttsVoices.length && !voiceOptions.length)" @click="previewVoice">
-                {{ ttsLoading ? '生成中...' : '试听' }}
+                {{ ttsLoading ? '生成中…' : '试听' }}
               </button>
               <button v-if="ttsNeedsPlay" class="voice-preview-button" @click="playLatestTts">播放语音</button>
               <button class="voice-button" :class="{ listening }" :disabled="!isActive || loading" :aria-pressed="listening" @click="toggleVoiceInput">
@@ -881,14 +898,14 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <div v-if="ttsStatus" class="tts-status">{{ ttsStatus }}</div>
-          <div v-if="errorMessage" class="error-text">{{ errorMessage }}</div>
+          <div v-if="ttsStatus" class="tts-status" aria-live="polite">{{ ttsStatus }}</div>
+          <div v-if="errorMessage" class="error-text" role="alert">{{ errorMessage }}</div>
         </div>
 
         <aside class="insight-column">
           <div class="panel-card avatar-card">
             <div class="panel-heading">
-              <span>数字人教练</span>
+              <div class="panel-title-group"><span class="eyebrow">AVATAR STAGE</span><strong>数字人教练</strong></div>
               <span class="live-dot">LIVE</span>
             </div>
             <div class="avatar-stage">
@@ -919,6 +936,10 @@ onUnmounted(() => {
               <div v-if="isChildScenario" class="child-interaction-status" :class="{ active: teacherInterventionActive }">
                 <span class="status-pulse"></span>
                 {{ teacherInterventionActive ? `老师介入 · ${motionStateText}` : 'AI 动作 · 回复语音驱动数字人' }}
+              </div>
+              <div class="stage-telemetry" aria-live="polite">
+                <span><i></i>{{ avatarPhaseText }}</span>
+                <span>{{ teacherInterventionActive ? '教师动作通道' : avatarMode + ' 渲染通道' }}</span>
               </div>
             </div>
             <p>{{ teacherInterventionActive ? '老师声音先转写为文本，再由 MiniMax TTS 播报；老师动作仅在本机映射到数字人。' : avatarMode === 'REAL' ? '真人模式使用独立的 Three.js 人形模型，和播报内容同步呈现眨眼、口型、手势与步态。' : '我会根据你的回应，评估服务沟通和解决问题的能力。' }}</p>
@@ -999,7 +1020,7 @@ onUnmounted(() => {
           </div>
 
           <button v-if="!report" class="finish-button" :disabled="evaluating || !sessionId" @click="finishSession">
-            {{ evaluating ? '正在生成报告...' : '结束实训并查看报告' }}
+            {{ evaluating ? '正在生成报告…' : '结束实训并查看报告' }}
           </button>
           <button v-else class="finish-button secondary" @click="startSession">再练一次</button>
         </aside>

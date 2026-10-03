@@ -192,7 +192,7 @@ onMounted(loadClasses)
     <div v-if="props.focus !== 'report'" class="child-workbench-grid">
       <div class="child-workbench-column">
         <div class="child-subheading"><strong>班级列表</strong><span>{{ classes.length }} 个班级</span></div>
-        <div v-if="loading" class="child-workbench-empty">正在加载班级...</div>
+        <div v-if="loading" class="child-workbench-empty">正在加载班级…</div>
         <div v-else-if="!classes.length" class="child-workbench-empty">还没有班级，请在下方创建第一个班级。</div>
         <div v-else class="child-class-list">
           <button v-for="item in classes" :key="item.id" type="button" class="child-class-item" :class="{ active: item.id === selectedClassId }" @click="selectedClassId = item.id">
@@ -204,7 +204,7 @@ onMounted(loadClasses)
         <div class="child-inline-form">
           <input v-model="classForm.name" placeholder="新班级名称" maxlength="80" />
           <input v-model="classForm.teacherName" placeholder="授课老师（可选）" maxlength="80" />
-          <button type="button" class="add-scenario-button" :disabled="savingClass" @click="saveClass">{{ savingClass ? '创建中...' : '新建班级' }}</button>
+          <button type="button" class="add-scenario-button" :disabled="savingClass" @click="saveClass">{{ savingClass ? '创建中…' : '新建班级' }}</button>
         </div>
       </div>
 
@@ -223,7 +223,7 @@ onMounted(loadClasses)
           <input v-model="childForm.name" placeholder="幼儿姓名" maxlength="40" :disabled="!selectedClassId" />
           <input v-model="childForm.guardianName" placeholder="家长姓名（可选）" maxlength="40" :disabled="!selectedClassId" />
           <input v-model="childForm.guardianId" placeholder="家长编号（可选）" inputmode="numeric" :disabled="!selectedClassId" />
-          <button type="button" class="add-scenario-button" :disabled="savingChild || !selectedClassId" @click="saveChild">{{ savingChild ? '添加中...' : '添加幼儿' }}</button>
+          <button type="button" class="add-scenario-button" :disabled="savingChild || !selectedClassId" @click="saveChild">{{ savingChild ? '添加中…' : '添加幼儿' }}</button>
         </div>
       </div>
     </div>
@@ -246,7 +246,7 @@ onMounted(loadClasses)
       <button type="button" class="text-button" :disabled="!selectedChildId || loadingDetail" @click="loadChildDetail">刷新详情</button>
     </div>
     <div v-if="detailError" class="child-workbench-error">{{ detailError }}</div>
-    <div v-if="loadingDetail" class="child-workbench-empty">正在读取聊天记录和家长报告...</div>
+    <div v-if="loadingDetail" class="child-workbench-empty">正在读取聊天记录和家长报告…</div>
     <div v-else class="child-detail-grid">
       <div class="child-detail-card">
         <div class="child-subheading"><strong>幼儿聊天记录</strong><span>{{ chatRecords.length }} 条</span></div>

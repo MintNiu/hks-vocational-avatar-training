@@ -134,7 +134,7 @@ onMounted(loadWorkspace)
 </script>
 
 <template>
-  <div class="ecosystem-page">
+  <div class="ecosystem-page roadshow-page">
     <header class="teacher-topbar">
       <div>
         <div class="breadcrumb">生态中心 <span>/</span> P6 能力工作台</div>
@@ -146,7 +146,7 @@ onMounted(loadWorkspace)
       </div>
     </header>
 
-    <div v-if="loading" class="teacher-loading"><span class="loader"></span>正在加载生态数据...</div>
+    <div v-if="loading" class="teacher-loading"><span class="loader"></span>正在加载生态数据…</div>
     <template v-else>
       <section class="teacher-content ecosystem-content">
         <div v-if="errorMessage" class="error-text">{{ errorMessage }}</div>
@@ -171,7 +171,7 @@ onMounted(loadWorkspace)
               <label>传播渠道<select v-model="form.channel"><option value="COURSE">AI 课程</option><option value="SHORT_VIDEO">短视频</option><option value="LIVE_COMMERCE">直播带货</option></select></label>
               <label>交付场景<select v-model="form.deliveryMode"><option value="OFFLINE_CENTER">线下教培网点</option><option value="ONLINE">线上学习</option><option value="MCN_MATRIX">MCN 达人矩阵</option></select></label>
             </div>
-            <button class="send-button ecosystem-primary" :disabled="busy || !form.scenarioId" @click="generateAsset">{{ busy ? 'AI 生成中...' : '生成讲解脚本' }} <span>→</span></button>
+            <button class="send-button ecosystem-primary" :disabled="busy || !form.scenarioId" @click="generateAsset">{{ busy ? 'AI 生成中…' : '生成讲解脚本' }} <span>→</span></button>
             <p class="ecosystem-tip">生成后可一键确权、创建达人分发码，并登记平台权益结算。</p>
           </section>
 

@@ -5,7 +5,7 @@ const emit = defineEmits(['back-to-practice'])
 </script>
 
 <template>
-  <div class="teacher-page learning-page parent-report-page">
+  <div class="teacher-page learning-page parent-report-page roadshow-page">
     <header class="teacher-topbar">
       <div>
         <div class="breadcrumb">家长中心 <span>/</span> 成长报告</div>

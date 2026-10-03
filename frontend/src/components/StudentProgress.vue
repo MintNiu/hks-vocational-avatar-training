@@ -65,7 +65,7 @@ onMounted(loadHistory)
 </script>
 
 <template>
-  <div class="progress-page">
+  <div class="progress-page roadshow-page">
     <header class="teacher-topbar">
       <div>
         <div class="breadcrumb">学习中心 <span>/</span> 我的档案</div>
@@ -79,7 +79,7 @@ onMounted(loadHistory)
 
     <div v-if="loading" class="teacher-loading">
       <span class="loader"></span>
-      正在加载学习档案...
+      正在加载学习档案…
     </div>
 
     <template v-else>

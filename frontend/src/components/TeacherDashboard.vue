@@ -121,7 +121,7 @@ onMounted(loadWorkspace)
 </script>
 
 <template>
-  <div class="teacher-page">
+  <div class="teacher-page roadshow-page">
     <header class="teacher-topbar">
       <div>
         <div class="breadcrumb">教师中心 <span>/</span> 训练工作台</div>
@@ -135,7 +135,7 @@ onMounted(loadWorkspace)
 
     <div v-if="loading" class="teacher-loading">
       <span class="loader"></span>
-      正在加载训练数据...
+      正在加载训练数据…
     </div>
 
     <template v-else>
@@ -244,7 +244,7 @@ onMounted(loadWorkspace)
         </div>
         <div class="editor-actions">
           <button class="outline-button" :disabled="savingScenario" @click="closeEditor">取消</button>
-          <button class="send-button" :disabled="savingScenario" @click="saveScenario">{{ savingScenario ? '保存中...' : '保存场景' }}</button>
+          <button class="send-button" :disabled="savingScenario" @click="saveScenario">{{ savingScenario ? '保存中…' : '保存场景' }}</button>
         </div>
       </section>
     </div>
