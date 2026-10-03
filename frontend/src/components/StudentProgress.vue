@@ -10,10 +10,11 @@ const selectedReport = ref(null)
 const reportLoading = ref(false)
 
 const completedItems = computed(() => history.value.filter(item => item.status === 'COMPLETED'))
+const scoredItems = computed(() => completedItems.value.filter(item => item.totalScore !== null && item.totalScore !== undefined))
 const averageScore = computed(() => {
-  if (!completedItems.value.length) return '--'
-  const total = completedItems.value.reduce((sum, item) => sum + Number(item.totalScore || 0), 0)
-  return (total / completedItems.value.length).toFixed(2)
+  if (!scoredItems.value.length) return '--'
+  const total = scoredItems.value.reduce((sum, item) => sum + Number(item.totalScore), 0)
+  return (total / scoredItems.value.length).toFixed(2)
 })
 
 async function request(path) {
@@ -95,12 +96,12 @@ onMounted(loadHistory)
           <div class="metric-card green">
             <span>已完成</span>
             <strong>{{ completedItems.length }}</strong>
-            <small>已生成能力报告</small>
+            <small>企业实训已生成报告</small>
           </div>
           <div class="metric-card purple">
             <span>平均得分</span>
             <strong>{{ averageScore }}</strong>
-            <small>基于已完成实训</small>
+            <small>仅统计企业实训评分</small>
           </div>
           <div class="metric-card orange">
             <span>最近训练</span>
@@ -127,7 +128,7 @@ onMounted(loadHistory)
                   <td><strong>{{ item.scenarioName }}</strong></td>
                   <td>{{ item.jobRole }}</td>
                   <td><span class="table-status" :class="item.status === 'COMPLETED' ? 'done' : 'active'">{{ item.status === 'COMPLETED' ? '已完成' : '进行中' }}</span></td>
-                  <td><b class="table-score">{{ item.totalScore ?? '--' }}</b></td>
+                  <td><b class="table-score">{{ item.totalScore ?? (item.scenarioName === '幼儿陪伴聊天' ? '仅记录' : '--') }}</b></td>
                   <td class="table-date">{{ formatDate(item.startedAt) }}</td>
                   <td><button class="report-button" :disabled="!item.totalScore || reportLoading" @click="viewReport(item)">{{ reportLoading ? '加载中' : '查看报告' }}</button></td>
                 </tr>

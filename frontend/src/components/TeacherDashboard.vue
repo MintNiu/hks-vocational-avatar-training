@@ -184,7 +184,7 @@ onMounted(loadWorkspace)
                     <td><strong>{{ item.learnerName }}</strong></td>
                     <td>{{ item.scenarioName }}</td>
                     <td><span class="table-status" :class="item.status === 'COMPLETED' ? 'done' : 'active'">{{ item.status === 'COMPLETED' ? '已完成' : '进行中' }}</span></td>
-                    <td><b class="table-score">{{ item.totalScore ?? '--' }}</b></td>
+                    <td><b class="table-score">{{ item.totalScore ?? (item.scenarioName === '幼儿陪伴聊天' ? '仅记录' : '--') }}</b></td>
                     <td class="table-date">{{ formatDate(item.startedAt) }}</td>
                   </tr>
                 </tbody>

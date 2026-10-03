@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -162,7 +163,8 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
         // 评分接口需要幂等，避免用户重复点击造成多条报告和重复统计。
         java.util.Optional<EvaluationReport> existingReport = reportRepository.findLatestBySessionId(sessionId);
         if (existingReport.isPresent()) {
-            return existingReport.get();
+            boolean childLearningSession = session.getChildId() != null || Long.valueOf(5L).equals(session.getScenarioId());
+            return childLearningSession ? maskChildScores(existingReport.get()) : existingReport.get();
         }
         if (session.isActive()) {
             session.complete(LocalDateTime.now());
@@ -184,13 +186,15 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
         events.stream()
                 .map(event -> formatMonitoringFeedback(event, childLearningSession))
                 .forEach(feedback::add);
-        BigDecimal totalScore = adjustedScores.values().stream()
+        // 幼儿课堂只记录异常动作和教师反馈，不生成能力评分，避免把幼儿行为纳入企业培训评分口径。
+        BigDecimal totalScore = childLearningSession ? null : adjustedScores.values().stream()
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(adjustedScores.size()), 2, RoundingMode.HALF_UP);
+        Map<String, BigDecimal> reportScores = childLearningSession ? Collections.emptyMap() : adjustedScores;
         EvaluationReport report = new EvaluationReport(
                 null,
                 sessionId,
-                adjustedScores,
+                reportScores,
                 totalScore,
                 feedback,
                 result.modelName(),
@@ -254,12 +258,30 @@ public class TrainingSessionApplicationService implements TrainingSessionUseCase
      * @return 学习报告
      */
     public EvaluationReport getReport(Long sessionId) {
-        findSession(sessionId);
+        TrainingSession session = findSession(sessionId);
+        boolean childLearningSession = session.getChildId() != null || Long.valueOf(5L).equals(session.getScenarioId());
         return reportRepository.findLatestBySessionId(sessionId)
+                .map(report -> childLearningSession ? maskChildScores(report) : report)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
                         "该实训还没有生成评分报告"
                 ));
+    }
+
+    /**
+     * 兼容历史数据：幼儿报告即使数据库中存在早期评分，也统一按“仅记录、不评分”返回。
+     */
+    private EvaluationReport maskChildScores(EvaluationReport report) {
+        return new EvaluationReport(
+                report.id(),
+                report.sessionId(),
+                Collections.emptyMap(),
+                null,
+                report.feedback(),
+                report.modelName(),
+                report.rubricVersion(),
+                report.createdAt()
+        );
     }
 
     private TrainingSession findSession(Long sessionId) {

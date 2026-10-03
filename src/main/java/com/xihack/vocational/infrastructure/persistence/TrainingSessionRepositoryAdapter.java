@@ -78,7 +78,8 @@ public class TrainingSessionRepositoryAdapter implements TrainingSessionReposito
     public List<TrainingSessionSummary> findByUserId(Long userId) {
         return jdbcTemplate.query(
                 "SELECT ts.id, s.name AS scenario_name, s.job_role, ts.status, "
-                        + "ts.started_at, ts.completed_at, latest.total_score, latest.created_at "
+                        + "ts.started_at, ts.completed_at, CASE WHEN ts.child_id IS NOT NULL OR ts.scenario_id = 5 "
+                        + "THEN NULL ELSE latest.total_score END AS total_score, latest.created_at "
                         + "FROM training_sessions ts "
                         + "JOIN training_scenarios s ON s.id = ts.scenario_id "
                         + "LEFT JOIN ("

@@ -265,7 +265,7 @@ onMounted(loadClasses)
         <div v-else class="child-report-list">
           <article v-for="(report, index) in reports" :key="`${report.sessionId || index}-${report.createdAt || ''}`" class="child-report-item">
             <div><strong>{{ report.scenarioName || '幼儿互动课堂' }}</strong><time>{{ formatDate(report.createdAt) }}</time></div>
-            <b>{{ report.totalScore ?? '--' }}<small>分</small></b>
+            <b>仅记录</b>
             <p>{{ (report.feedback || []).slice(0, 2).join('；') || '暂无教练建议' }}</p>
           </article>
         </div>

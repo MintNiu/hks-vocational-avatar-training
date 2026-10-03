@@ -214,8 +214,8 @@ class TrainingSessionApplicationServiceTest {
                 )
         ));
 
-        assertThat(actual.totalScore()).isEqualByComparingTo(BigDecimal.valueOf(80));
-        assertThat(actual.scores().values()).allMatch(score -> score.compareTo(BigDecimal.valueOf(80)) == 0);
+        assertThat(actual.totalScore()).isNull();
+        assertThat(actual.scores()).isEmpty();
         assertThat(actual.feedback())
                 .contains("课堂异常动作记录：短暂离开镜头（BODY_NOT_DETECTED），仅记录不扣分，发生于 2026-10-02T13:01");
     }

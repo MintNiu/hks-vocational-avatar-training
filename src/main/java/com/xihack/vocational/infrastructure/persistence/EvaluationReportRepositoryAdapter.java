@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -65,16 +66,11 @@ public class EvaluationReportRepositoryAdapter implements EvaluationReportReposi
                                 new TypeReference<>() {
                                 }
                         );
-                        Map<String, BigDecimal> scores = Map.of(
-                                "requirement_understanding",
-                                resultSet.getBigDecimal("requirement_understanding"),
-                                "communication",
-                                resultSet.getBigDecimal("communication"),
-                                "service_attitude",
-                                resultSet.getBigDecimal("service_attitude"),
-                                "conversion_ability",
-                                resultSet.getBigDecimal("conversion_ability")
-                        );
+                        Map<String, BigDecimal> scores = new HashMap<>();
+                        putScore(scores, "requirement_understanding", resultSet.getBigDecimal("requirement_understanding"));
+                        putScore(scores, "communication", resultSet.getBigDecimal("communication"));
+                        putScore(scores, "service_attitude", resultSet.getBigDecimal("service_attitude"));
+                        putScore(scores, "conversion_ability", resultSet.getBigDecimal("conversion_ability"));
                         return new EvaluationReport(
                                 resultSet.getLong("id"),
                                 resultSet.getLong("session_id"),
@@ -91,5 +87,11 @@ public class EvaluationReportRepositoryAdapter implements EvaluationReportReposi
                 },
                 sessionId
         ).stream().findFirst();
+    }
+
+    private void putScore(Map<String, BigDecimal> scores, String dimension, BigDecimal value) {
+        if (value != null) {
+            scores.put(dimension, value);
+        }
     }
 }

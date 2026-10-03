@@ -54,7 +54,8 @@ public class ChildLearningRepositoryAdapter implements ChildLearningRepository {
     @Override
     public List<ChildTrainingReport> findReports(Long childId, Long guardianId) {
         StringBuilder sql = new StringBuilder(
-                "SELECT ts.child_id, er.session_id, sc.name AS scenario_name, er.total_score, "
+                // 幼儿报告只提供聊天与异常反馈，明确不向家长查询能力评分。
+                "SELECT ts.child_id, er.session_id, sc.name AS scenario_name, NULL AS total_score, "
                         + "er.feedback_json, er.model_name, er.rubric_version, er.created_at "
                         + "FROM evaluation_reports er "
                         + "JOIN training_sessions ts ON ts.id = er.session_id "

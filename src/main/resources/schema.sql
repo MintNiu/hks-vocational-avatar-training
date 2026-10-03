@@ -65,11 +65,12 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
 CREATE TABLE IF NOT EXISTS evaluation_reports (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     session_id BIGINT NOT NULL,
-    requirement_understanding DECIMAL(5,2) NOT NULL,
-    communication DECIMAL(5,2) NOT NULL,
-    service_attitude DECIMAL(5,2) NOT NULL,
-    conversion_ability DECIMAL(5,2) NOT NULL,
-    total_score DECIMAL(5,2) NOT NULL,
+    -- 幼儿课堂只记录异常动作，五个评分字段对幼儿报告允许为空；企业实训仍写入完整评分。
+    requirement_understanding DECIMAL(5,2) NULL,
+    communication DECIMAL(5,2) NULL,
+    service_attitude DECIMAL(5,2) NULL,
+    conversion_ability DECIMAL(5,2) NULL,
+    total_score DECIMAL(5,2) NULL,
     feedback_json JSON NOT NULL,
     model_name VARCHAR(80) NOT NULL,
     rubric_version VARCHAR(30) NOT NULL,

@@ -26,13 +26,16 @@ public class TrainingDashboardRepositoryAdapter implements TrainingDashboardRepo
         long totalSessions = count("SELECT COUNT(*) FROM training_sessions");
         long completedSessions = count("SELECT COUNT(*) FROM training_sessions WHERE status = 'COMPLETED'");
         BigDecimal averageScore = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(AVG(total_score), 0) FROM evaluation_reports",
+                "SELECT COALESCE(AVG(er.total_score), 0) FROM evaluation_reports er "
+                        + "JOIN training_sessions ts ON ts.id = er.session_id "
+                        + "WHERE ts.child_id IS NULL AND ts.scenario_id <> 5",
                 BigDecimal.class
         );
         long activeScenarios = count("SELECT COUNT(*) FROM training_scenarios WHERE enabled = 1");
         List<TrainingDashboard.RecentSession> recentSessions = jdbcTemplate.query(
                 "SELECT ts.id, u.name AS learner_name, s.name AS scenario_name, ts.status, "
-                        + "ts.started_at, er.total_score "
+                        + "ts.started_at, CASE WHEN ts.child_id IS NOT NULL OR ts.scenario_id = 5 "
+                        + "THEN NULL ELSE er.total_score END AS total_score "
                         + "FROM training_sessions ts "
                         + "JOIN users u ON u.id = ts.user_id "
                         + "JOIN training_scenarios s ON s.id = ts.scenario_id "

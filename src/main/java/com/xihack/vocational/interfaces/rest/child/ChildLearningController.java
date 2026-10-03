@@ -95,8 +95,9 @@ public class ChildLearningController {
     }
 
     private ReportResponse toReportResponse(ChildTrainingReport item) {
+        // 家长报告只展示聊天摘要和异常反馈，幼儿课堂不返回能力评分。
         return new ReportResponse(
-                item.childId(), item.sessionId(), item.scenarioName(), item.totalScore(), item.feedback(),
+                item.childId(), item.sessionId(), item.scenarioName(), null, item.feedback(),
                 item.modelName(), item.rubricVersion(), item.createdAt()
         );
     }
