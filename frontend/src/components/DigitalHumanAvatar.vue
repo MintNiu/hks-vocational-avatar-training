@@ -34,7 +34,13 @@ const monitorInFlight = ref(false)
 const detectorUnsupportedReported = ref(false)
 const lastEventAt = new Map()
 let faceDetector = null
+let faceDetectorLoading = null
 let cameraRequestId = 0
+
+// Chrome 桌面端并不稳定提供原生 FaceDetector，使用 MediaPipe Face Mesh 作为跨浏览器兜底。
+// 关键点只在浏览器内存中计算，后端只接收可解释的状态事件。
+const FACE_MESH_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js'
+const FACE_MESH_CDN_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/'
 
 const modeLabel = computed(() => ({
   '2D': '2D Vtuber',
@@ -67,19 +73,69 @@ function stopCamera() {
   cameraStream.value?.getTracks().forEach(track => track.stop())
   cameraStream.value = null
   if (videoRef.value) videoRef.value.srcObject = null
+  faceDetector?.instance?.close?.()
   faceDetector = null
+  faceDetectorLoading = null
   updateCameraState('idle')
 }
 
-function getFaceDetector() {
-  if (faceDetector) return faceDetector
-  if (!('FaceDetector' in window)) return null
-  try {
-    faceDetector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 })
-    return faceDetector
-  } catch {
-    return null
+function loadFaceMeshScript() {
+  if (window.FaceMesh) return Promise.resolve()
+  const existing = document.querySelector('script[data-hks-face-mesh]')
+  if (existing) {
+    return new Promise((resolve, reject) => {
+      existing.addEventListener('load', resolve, { once: true })
+      existing.addEventListener('error', reject, { once: true })
+    })
   }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = FACE_MESH_SCRIPT_URL
+    script.async = true
+    script.dataset.hksFaceMesh = 'true'
+    script.onload = resolve
+    script.onerror = reject
+    document.head.appendChild(script)
+  })
+}
+
+async function getFaceDetector() {
+  if (faceDetector) return faceDetector
+  if (faceDetectorLoading) return faceDetectorLoading
+  faceDetectorLoading = (async () => {
+    // 支持原生实现的浏览器优先使用系统能力，其他浏览器走 MediaPipe。
+    if ('FaceDetector' in window) {
+      try {
+        faceDetector = { kind: 'native', instance: new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 }) }
+        return faceDetector
+      } catch {
+        // 继续尝试 MediaPipe。
+      }
+    }
+    try {
+      await loadFaceMeshScript()
+      if (!window.FaceMesh) return null
+      const instance = new window.FaceMesh({ locateFile: file => FACE_MESH_CDN_ROOT + file })
+      instance.setOptions({
+        maxNumFaces: 1,
+        refineLandmarks: true,
+        minDetectionConfidence: 0.55,
+        minTrackingConfidence: 0.55
+      })
+      const detector = { kind: 'mesh', instance, latestLandmarks: null, hasResult: false }
+      instance.onResults(results => {
+        detector.latestLandmarks = results?.multiFaceLandmarks?.[0] || null
+        detector.hasResult = true
+      })
+      faceDetector = detector
+      return detector
+    } catch {
+      return null
+    } finally {
+      faceDetectorLoading = null
+    }
+  })()
+  return faceDetectorLoading
 }
 
 function emitFacialEvent(eventType, label, penalty) {
@@ -92,7 +148,7 @@ function emitFacialEvent(eventType, label, penalty) {
 
 async function monitorFrame() {
   if (props.mode !== 'CAMERA' || !props.monitoring || cameraState.value !== 'ready') return
-  const detector = getFaceDetector()
+  const detector = await getFaceDetector()
   if (!detector) {
     if (!detectorUnsupportedReported.value) {
       detectorUnsupportedReported.value = true
@@ -103,12 +159,29 @@ async function monitorFrame() {
   if (monitorInFlight.value || !videoRef.value) return
   monitorInFlight.value = true
   try {
-    const faces = await detector.detect(videoRef.value)
-    const face = faces[0]
-    if (!face) {
+    let box = null
+    let landmarks = null
+    if (detector.kind === 'native') {
+      const faces = await detector.instance.detect(videoRef.value)
+      box = faces[0]?.boundingBox || null
+    } else {
+      detector.hasResult = false
+      await detector.instance.send({ image: videoRef.value })
+      landmarks = detector.hasResult ? detector.latestLandmarks : null
+      if (landmarks?.length) {
+        const xs = landmarks.map(point => point.x)
+        const ys = landmarks.map(point => point.y)
+        box = {
+          x: Math.min(...xs) * videoRef.value.videoWidth,
+          y: Math.min(...ys) * videoRef.value.videoHeight,
+          width: (Math.max(...xs) - Math.min(...xs)) * videoRef.value.videoWidth,
+          height: (Math.max(...ys) - Math.min(...ys)) * videoRef.value.videoHeight
+        }
+      }
+    }
+    if (!box) {
       emitFacialEvent('NO_FACE', '未检测到面部，请保持正面回答', 2)
     } else {
-      const box = face.boundingBox
       const videoWidth = videoRef.value.videoWidth || 1
       const videoHeight = videoRef.value.videoHeight || 1
       const centerX = (box.x + box.width / 2) / videoWidth
@@ -117,6 +190,26 @@ async function monitorFrame() {
         emitFacialEvent('FACE_TOO_FAR', '面部距离过远，请靠近镜头', 1)
       } else if (Math.abs(centerX - .5) > .28 || Math.abs(centerY - .5) > .3) {
         emitFacialEvent('FACE_DEVIATED', '面部偏离画面，请保持正面交流', 1)
+      } else if (landmarks?.length) {
+        // Face Mesh 关键点提供可解释的轻量判断：鼻梁相对双眼偏移代表视线偏移，
+        // 嘴角低于嘴唇中心代表疑似皱眉/负面表情。仅记录事件，不上传原始图像。
+        const leftEye = landmarks[33]
+        const rightEye = landmarks[263]
+        const nose = landmarks[1]
+        const mouthLeft = landmarks[61]
+        const mouthRight = landmarks[291]
+        const mouthTop = landmarks[13]
+        const mouthBottom = landmarks[14]
+        const eyeDistance = Math.max(Math.abs(rightEye.x - leftEye.x), .001)
+        const eyeCenterX = (leftEye.x + rightEye.x) / 2
+        const yawOffset = Math.abs(nose.x - eyeCenterX) / eyeDistance
+        const mouthCornersY = (mouthLeft.y + mouthRight.y) / 2
+        const mouthCenterY = (mouthTop.y + mouthBottom.y) / 2
+        if (yawOffset > .42) {
+          emitFacialEvent('LOOK_AWAY', '视线明显偏移，请保持正面交流', 2)
+        } else if (mouthCornersY - mouthCenterY > .045) {
+          emitFacialEvent('NEGATIVE_EMOTION', '检测到疑似皱眉或负面表情，请保持放松交流', 2)
+        }
       }
     }
   } catch {

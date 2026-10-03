@@ -189,6 +189,8 @@ async function startSession() {
   try {
     if (!selectedScenarioId.value) await loadScenarios()
     const currentScenario = scenario.value
+    // 幼儿场景与企业学员真人监看职责隔离，切换场景时立即关闭并释放监看窗口。
+    if (currentScenario.id === 5) cameraMonitorEnabled.value = false
     const selectedChildId = currentScenario.id === 5
       ? Number(localStorage.getItem('hks-selected-child-id')) || null
       : null
@@ -320,6 +322,7 @@ async function openRemoteTeaching() {
 
 // 学员真人监看是独立窗口，点击后才申请摄像头权限。
 function toggleCameraMonitor() {
+  if (isChildScenario.value) return
   cameraMonitorEnabled.value = !cameraMonitorEnabled.value
 }
 
@@ -936,7 +939,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="panel-card face-monitor-card">
+          <div v-if="!isChildScenario" class="panel-card face-monitor-card">
             <div class="panel-heading">
               <span>学员真人监看</span>
               <span class="monitor-scope">本地处理</span>
@@ -957,10 +960,10 @@ onUnmounted(() => {
             </div>
             <div class="face-monitor-panel">
               <div class="face-monitor-heading"><span>面部状态监测</span><b>{{ faceMonitoringStatus }}</b></div>
-              <small>{{ isChildScenario ? '幼儿场景只记录异常动作，不计入成绩；不上传原始画面' : '回答阶段本机分析面部位置与可见度，不上传原始画面' }}</small>
+              <small>回答阶段本机分析面部位置与可见度，不上传原始画面</small>
               <div v-if="facialEvents.length" class="face-monitor-events">
                 <div v-for="(event, index) in facialEvents.slice(-3).reverse()" :key="`${event.occurredAt}-${index}`">
-                  <span>{{ event.label }}</span><b>{{ isChildScenario ? '已记录' : `-${event.penalty}` }}</b>
+                  <span>{{ event.label }}</span><b>-{{ event.penalty }}</b>
                 </div>
               </div>
               <div v-else class="face-monitor-empty">回答时将显示状态事件</div>
