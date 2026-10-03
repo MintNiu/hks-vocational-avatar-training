@@ -11,6 +11,8 @@ const props = defineProps({
   monitoring: { type: Boolean, default: false },
   /** 数字人是否正在播报。 */
   speaking: { type: Boolean, default: false },
+  /** 当前音频的本地能量值，用于驱动口型。 */
+  mouthLevel: { type: Number, default: 0 },
   /** 当前实时状态，用于在数字人旁边展示听取/思考/播报阶段。 */
   status: { type: String, default: 'idle' },
   statusText: { type: String, default: '' },
@@ -187,6 +189,7 @@ onBeforeUnmount(stopCamera)
     <TwoDVtuber
       v-if="mode === '2D'"
       :speaking="speaking"
+      :mouth-level="mouthLevel"
       :pose="pose"
       :motion-active="motionActive"
     />
@@ -195,6 +198,7 @@ onBeforeUnmount(stopCamera)
       v-else-if="mode === '3D'"
       :mode="mode"
       :speaking="speaking"
+      :mouth-level="mouthLevel"
       :pose="pose"
       :motion-active="motionActive"
     />
@@ -202,6 +206,7 @@ onBeforeUnmount(stopCamera)
     <RealDigitalHuman
       v-else-if="mode === 'REAL'"
       :speaking="speaking"
+      :mouth-level="mouthLevel"
       :pose="pose"
       :motion-active="motionActive"
     />

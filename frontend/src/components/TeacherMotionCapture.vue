@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 /**
  * 老师介入模式的本地媒体采集器。
@@ -21,6 +21,14 @@ const speechState = ref('idle')
 const speechTranscript = ref('')
 const motionEventText = ref('')
 const speaking = ref(false)
+
+const speechStateText = computed(() => ({
+  idle: '未开启',
+  listening: '麦克风采集中',
+  denied: '麦克风未授权',
+  unavailable: '浏览器不支持',
+  error: '转写异常'
+}[speechState.value] || '准备中'))
 
 let stream = null
 let pose = null
@@ -259,6 +267,7 @@ onBeforeUnmount(stopCamera)
       <div class="teacher-motion-actions">
         <div class="teacher-motion-copy">
           <span>老师动作会驱动右侧数字人</span>
+          <small>麦克风：{{ speechStateText }}</small>
           <small>{{ motionEventText || '请保持全身在镜头内，动作会实时映射。' }}</small>
         </div>
         <button type="button" class="teacher-speech-button" :class="{ active: speaking }" @click="toggleSpeech">

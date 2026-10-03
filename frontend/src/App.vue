@@ -54,6 +54,12 @@ const ttsStatus = ref('')
 const ttsAudio = ref(null)
 const ttsAudioUrl = ref('')
 const ttsNeedsPlay = ref(false)
+// MiniMax 音频通过本地 Web Audio 分析能量，驱动三种数字人的口型。
+const mouthLevel = ref(0)
+let audioContext = null
+let audioAnalyser = null
+let audioSource = null
+let mouthMeterFrame = null
 const avatarSpeaking = ref(false)
 let finishTtsPlayback = null
 // 数字人实时状态由语音、AI 请求和真实音频事件驱动。
@@ -62,6 +68,7 @@ const avatarPhaseText = computed(() => ({
   booting: '正在准备数字人',
   listening: '正在听你说',
   thinking: '正在理解回答',
+  responding: '数字人正在回复',
   preparing: '正在准备播报',
   speaking: '正在播报',
   waitingPlay: '等待点击播放',
@@ -227,6 +234,7 @@ async function sendMessage() {
       speaker: message.speaker,
       content: message.content
     })
+    avatarPhase.value = 'responding'
     await speak(message.content)
   } catch (error) {
     errorMessage.value = error.message
@@ -412,6 +420,7 @@ async function finishSession() {
 
 // 释放上一次 MiniMax 音频 URL，避免连续对话造成浏览器对象 URL 泄漏。
 function releaseTtsAudio() {
+  stopMouthMeter()
   finishTtsPlayback?.()
   finishTtsPlayback = null
   avatarSpeaking.value = false
@@ -428,7 +437,60 @@ function releaseTtsAudio() {
   }
 }
 
+/**
+ * 停止当前音频能量采样并释放 MediaElement 连接。
+ * 音频只在浏览器本地分析，后端不会接收原始音频或频谱数据。
+ */
+function stopMouthMeter() {
+  if (mouthMeterFrame) {
+    window.cancelAnimationFrame(mouthMeterFrame)
+    mouthMeterFrame = null
+  }
+  audioSource?.disconnect()
+  audioAnalyser?.disconnect()
+  audioSource = null
+  audioAnalyser = null
+  mouthLevel.value = 0
+}
+
+/**
+ * 用 RMS 音量计算 0~1 的口型强度，供 2D、VRM 和真人模式共用。
+ * 每段音频只创建一个 MediaElementSource，避免重复连接同一个元素。
+ */
+function startMouthMeter(audio) {
+  stopMouthMeter()
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext
+    if (!AudioContextClass) return
+    audioContext ||= new AudioContextClass()
+    audioContext.resume?.()
+    audioAnalyser = audioContext.createAnalyser()
+    audioAnalyser.fftSize = 256
+    audioSource = audioContext.createMediaElementSource(audio)
+    audioSource.connect(audioAnalyser)
+    audioAnalyser.connect(audioContext.destination)
+    const samples = new Uint8Array(audioAnalyser.fftSize)
+    const sample = () => {
+      if (!audioAnalyser) return
+      audioAnalyser.getByteTimeDomainData(samples)
+      let squared = 0
+      for (const value of samples) {
+        const normalized = (value - 128) / 128
+        squared += normalized * normalized
+      }
+      const rms = Math.sqrt(squared / samples.length)
+      mouthLevel.value = Math.min(1, Math.max(0, rms * 3.6))
+      mouthMeterFrame = window.requestAnimationFrame(sample)
+    }
+    sample()
+  } catch {
+    // 某些浏览器禁用 Web Audio 时仍保留数字人的节奏口型动画。
+    stopMouthMeter()
+  }
+}
+
 function speakWithBrowser(content) {
+  stopMouthMeter()
   if (!window.speechSynthesis) {
     avatarSpeaking.value = false
     avatarPhase.value = 'error'
@@ -490,9 +552,11 @@ async function speak(content) {
     ttsAudioUrl.value = URL.createObjectURL(blob)
     const audio = new Audio(ttsAudioUrl.value)
     ttsAudio.value = audio
+    startMouthMeter(audio)
     let playbackResolver
     const playbackDone = new Promise(resolve => { playbackResolver = resolve })
     const cleanAudio = () => {
+      stopMouthMeter()
       avatarSpeaking.value = false
       ttsNeedsPlay.value = false
       if (ttsAudioUrl.value) {
@@ -537,6 +601,7 @@ async function speak(content) {
 async function playLatestTts() {
   if (!ttsAudio.value) return
   try {
+    audioContext?.resume?.()
     avatarPhase.value = 'preparing'
     await ttsAudio.value.play()
     ttsNeedsPlay.value = false
@@ -841,6 +906,7 @@ onUnmounted(() => {
               <DigitalHumanAvatar
                 :mode="avatarMode"
                 :speaking="avatarSpeaking"
+                :mouth-level="mouthLevel"
                 :status="avatarPhase"
                 :status-text="avatarPhaseText"
                 :pose="teacherPose"
