@@ -260,15 +260,21 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
   // wrist 靠近躯干中心的比例。即使腕部被遮挡，resolveChestWrist 的估计点也
   // 会给出稳定的 inward 值，让模型先保持收臂，再等待真实 wrist 恢复。
   const inward = THREE.MathUtils.clamp(
-    ((shoulder.x - wrist.x) * horizontalSign) / Math.max(shoulderWidth, .08),
+    ((wrist.x - shoulder.x) * horizontalSign) / Math.max(shoulderWidth, .08),
     0,
     1
   )
   const torsoHeight = Math.max(shoulderMid.y - hipMid.y, shoulderWidth * .7)
-  const vertical = THREE.MathUtils.clamp((shoulderMid.y - wrist.y) / torsoHeight, 0, 1)
+  // 胸口是肩髋之间的固定锚点。用腕部到胸口的纵向距离而不是“离肩多远”
+  // 来判定，可避免双臂自然下垂时被误判为胸前收拢。
+  const chestCenterY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
+  const vertical = THREE.MathUtils.clamp(
+    1 - Math.abs(wrist.y - chestCenterY) / Math.max(torsoHeight * .42, shoulderWidth * .52),
+    0,
+    1
+  )
   const centerDistance = Math.abs(wrist.x - shoulderMid.x) / Math.max(shoulderWidth, .08)
   const proximity = THREE.MathUtils.clamp(1 - centerDistance / .82, 0, 1)
-  const chestCenterY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
   const elbowDistance = Math.hypot(
     (elbow.x - shoulderMid.x) / Math.max(shoulderWidth, .08),
     (elbow.y - chestCenterY) / Math.max(shoulderWidth, .08)

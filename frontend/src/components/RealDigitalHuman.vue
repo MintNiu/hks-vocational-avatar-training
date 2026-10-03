@@ -329,10 +329,11 @@ function chestGestureFor(side, center, pose = smoothedPose) {
   }
 
   const width = center.shoulderWidth
-  // 肩中点向下约 0.58 个肩宽是一个对身高变化更稳定的胸口目标。
+  // 坐标已在 posePoint 中翻转为“向上为正”，因此胸口应位于肩髋之间，
+  // 不能直接把肩部 y 加大，否则会把目标推到头部上方。
   const chest = {
     x: center.shoulder.x,
-    y: center.shoulder.y + width * .58,
+    y: THREE.MathUtils.lerp(center.shoulder.y, center.hip.y, .42),
     z: center.shoulder.z
   }
   // 腕部被另一只手挡住时，沿肘部到胸口的方向估算一个临时腕点，
