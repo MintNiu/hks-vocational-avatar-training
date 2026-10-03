@@ -265,7 +265,14 @@ function smoothTeacherPose() {
       x: Number(point.x) || 0,
       y: Number(point.y) || 0,
       z: Number(point.z) || 0,
-      visibility: Number.isFinite(point.visibility) ? point.visibility : 1
+      visibility: Number.isFinite(point.visibility) ? point.visibility : 1,
+      aspect: Number(point.aspect) || 16 / 9,
+      world: point.world ? {
+        x: Number(point.world.x) || 0,
+        y: Number(point.world.y) || 0,
+        z: Number(point.world.z) || 0,
+        visibility: Number.isFinite(point.world.visibility) ? point.world.visibility : 1
+      } : null
     }))
     return smoothedPose
   }
@@ -278,6 +285,17 @@ function smoothTeacherPose() {
     current.y += ((Number(point.y) || 0) - current.y) * alpha
     current.z += ((Number(point.z) || 0) - current.z) * alpha
     current.visibility += (visibility - current.visibility) * alpha
+    current.aspect = Number(point.aspect) || current.aspect || 16 / 9
+    if (point.world) {
+      const worldVisibility = Number.isFinite(point.world.visibility) ? point.world.visibility : visibility
+      current.world ||= { x: 0, y: 0, z: 0, visibility: worldVisibility }
+      current.world.x += ((Number(point.world.x) || 0) - current.world.x) * alpha
+      current.world.y += ((Number(point.world.y) || 0) - current.world.y) * alpha
+      current.world.z += ((Number(point.world.z) || 0) - current.world.z) * alpha
+      current.world.visibility += (worldVisibility - current.world.visibility) * alpha
+    } else {
+      current.world = null
+    }
   })
   return smoothedPose
 }

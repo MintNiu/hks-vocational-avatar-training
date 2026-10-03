@@ -49,6 +49,24 @@ const POSE_BONES = [
   'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg',
   'leftFoot', 'rightFoot', 'leftToes', 'rightToes'
 ]
+// 部分 VRM 的 normalized bone 节点不把下一级骨骼挂在 children 上，不能
+// 依赖 children 推断骨骼轴。用 humanoid 标准名称明确建立 rest 链。
+const REST_CHILD_BONES = {
+  hips: 'spine',
+  spine: 'chest',
+  chest: 'neck',
+  neck: 'head',
+  leftUpperArm: 'leftLowerArm',
+  leftLowerArm: 'leftHand',
+  rightUpperArm: 'rightLowerArm',
+  rightLowerArm: 'rightHand',
+  leftUpperLeg: 'leftLowerLeg',
+  leftLowerLeg: 'leftFoot',
+  leftFoot: 'leftToes',
+  rightUpperLeg: 'rightLowerLeg',
+  rightLowerLeg: 'rightFoot',
+  rightFoot: 'rightToes'
+}
 
 // 腿部姿态使用独立的短时跟踪器。摄像头中脚踝很容易被桌面、衣物或画面
 // 边缘遮挡，直接把这一帧清零会造成腿脚突然弹回 T-Pose；保留最近一次可信
@@ -136,7 +154,7 @@ function captureBaseBoneRotations() {
     bone.getWorldQuaternion(quaternion)
     baseBoneWorldPositions.set(name, position)
     baseBoneWorldQuaternions.set(name, quaternion)
-    const child = bone.children.find(item => item.isBone)
+    const child = REST_CHILD_BONES[name] ? getBone(REST_CHILD_BONES[name]) : null
     const childPosition = new THREE.Vector3()
     if (child) child.getWorldPosition(childPosition)
     else childPosition.copy(position).add(new THREE.Vector3(0, -1, 0).applyQuaternion(quaternion))
@@ -175,7 +193,14 @@ function smoothTeacherPose() {
       x: Number(point.x) || 0,
       y: Number(point.y) || 0,
       z: Number(point.z) || 0,
-      visibility: Number.isFinite(point.visibility) ? point.visibility : 1
+      visibility: Number.isFinite(point.visibility) ? point.visibility : 1,
+      aspect: Number(point.aspect) || 16 / 9,
+      world: point.world ? {
+        x: Number(point.world.x) || 0,
+        y: Number(point.world.y) || 0,
+        z: Number(point.world.z) || 0,
+        visibility: Number.isFinite(point.world.visibility) ? point.world.visibility : 1
+      } : null
     }))
     return smoothedPose
   }
@@ -189,6 +214,17 @@ function smoothTeacherPose() {
     current.y += ((Number(point.y) || 0) - current.y) * alpha
     current.z += ((Number(point.z) || 0) - current.z) * alpha
     current.visibility += (visibility - current.visibility) * alpha
+    current.aspect = Number(point.aspect) || current.aspect || 16 / 9
+    if (point.world) {
+      const worldVisibility = Number.isFinite(point.world.visibility) ? point.world.visibility : visibility
+      current.world ||= { x: 0, y: 0, z: 0, visibility: worldVisibility }
+      current.world.x += ((Number(point.world.x) || 0) - current.world.x) * alpha
+      current.world.y += ((Number(point.world.y) || 0) - current.world.y) * alpha
+      current.world.z += ((Number(point.world.z) || 0) - current.world.z) * alpha
+      current.world.visibility += (worldVisibility - current.world.visibility) * alpha
+    } else {
+      current.world = null
+    }
   })
   return smoothedPose
 }
@@ -680,7 +716,9 @@ function applyVrmLeg(sourceSide, pose, center, pair, alpha) {
   applyVrmChain(upper, lower, upperName, upperName === 'leftUpperLeg' ? 'leftLowerLeg' : 'rightLowerLeg', start, modelAnkle, modelKnee.clone().sub(start), alpha)
   if (toe && foot) {
     vrm.scene.updateMatrixWorld(true)
-    const anklePosition = worldPosition(lower)
+    // lowerLeg 的原点在膝盖，真正的脚踝原点是 foot 骨骼；从膝盖出发
+    // 会让脚掌在屈膝时产生额外漂移。
+    const anklePosition = worldPosition(foot)
     if (anklePosition) aimVrmBone(foot, new THREE.Vector3().subVectors(mapVrmTarget(toe, hip, start, center.width, modelWidth), anklePosition), upperName === 'leftUpperLeg' ? 'leftFoot' : 'rightFoot', alpha)
   }
 }
