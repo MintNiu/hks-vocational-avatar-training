@@ -219,7 +219,8 @@ button { transition: color .25s ease, background .25s ease, border-color .25s ea
 .app-shell {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
+  /* clip 保留装饰裁切，但不会建立会阻断 sticky 的滚动容器。 */
+  overflow: clip;
   min-height: 100vh;
   background:
     radial-gradient(circle at 76% 5%, rgba(89, 115, 255, .16), transparent 28%),
@@ -810,9 +811,11 @@ body { min-width: 0; }
   overflow: visible;
   flex: 0 0 auto;
 }
+.message-row { scroll-margin-bottom: 190px; }
 .composer {
   position: sticky;
   z-index: 12;
+  top: calc(100vh - var(--composer-height, 150px) - 18px);
   bottom: 18px;
   margin-top: 14px;
   border-color: rgba(102, 239, 230, .28);
@@ -932,7 +935,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   .banner-controls { width: 100%; margin-left: 50px; }
   .banner-controls .scenario-select { max-width: none; flex: 1; }
   .insight-column { display: flex; }
-  .chat-panel { min-height: 360px; height: 48vh; }
+  .chat-panel { min-height: 360px; height: auto; }
   .composer-foot { align-items: stretch; flex-wrap: wrap; }
   .composer-foot > span { width: 100%; }
   .voice-button { margin-left: 0; }

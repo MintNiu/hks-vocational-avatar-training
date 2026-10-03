@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import TeacherDashboard from './components/TeacherDashboard.vue'
 import StudentProgress from './components/StudentProgress.vue'
 import EcosystemWorkspace from './components/EcosystemWorkspace.vue'
@@ -38,7 +38,14 @@ const evaluating = ref(false)
 const errorMessage = ref('')
 const report = ref(null)
 const chatPanel = ref(null)
+const composerElement = ref(null)
+const composerHeight = ref(150)
 const activeView = ref('practice')
+// 两个业务入口共用数字人组件，但只展示各自的场景目录。
+const practiceScenarioId = ref(null)
+const visibleScenarios = computed(() => scenarios.value.filter(item => activeView.value === 'remote' ? item.id === 5 : item.id !== 5))
+const sessionBusy = computed(() => booting.value || loading.value || evaluating.value || ttsLoading.value || avatarSpeaking.value)
+const workspaceTitle = computed(() => activeView.value === 'remote' ? '数字人远程教学' : '学员实训')
 const inputType = ref('TEXT')
 const listening = ref(false)
 const speechRecognition = ref(null)
@@ -108,7 +115,9 @@ const voiceOptions = computed(() => {
 })
 
 const isActive = computed(() => Boolean(sessionId.value) && !report.value)
-const progressLabel = computed(() => report.value ? '本次实训已完成' : '实训进行中')
+const progressLabel = computed(() => report.value
+  ? (isChildScenario.value ? '本次课堂已完成' : '本次实训已完成')
+  : (isChildScenario.value ? '课堂进行中' : '实训进行中'))
 const faceMonitoringActive = computed(() => cameraMonitorEnabled.value
   && isActive.value
   && (listening.value || input.value.trim().length > 0))
@@ -152,8 +161,8 @@ async function request(path, options = {}) {
 async function loadScenarios() {
   const result = await request('/training-scenarios')
   scenarios.value = result.items || []
-  if (!selectedScenarioId.value && scenarios.value.length) {
-    selectedScenarioId.value = scenarios.value[0].id
+  if (!selectedScenarioId.value) {
+    selectedScenarioId.value = scenarios.value.find(item => item.id !== 5)?.id || null
   }
 }
 
@@ -175,8 +184,17 @@ async function loadTtsVoices() {
 
 // 创建新的实训会话并清空页面状态。
 async function startSession() {
+  if (loading.value || evaluating.value || ttsLoading.value || avatarSpeaking.value) return
   booting.value = true
   teacherSpeechSessionToken += 1
+  const sessionToken = teacherSpeechSessionToken
+  stopVoiceInput()
+  releaseTtsAudio()
+  window.speechSynthesis?.cancel()
+  sessionId.value = null
+  input.value = ''
+  ttsNeedsPlay.value = false
+  ttsStatus.value = ''
   avatarPhase.value = 'booting'
   errorMessage.value = ''
   report.value = null
@@ -188,7 +206,11 @@ async function startSession() {
   if (scenario.value.id !== 5) childInteractionMode.value = 'AI'
   try {
     if (!selectedScenarioId.value) await loadScenarios()
+    // 场景失效时停止创建，不能用兜底场景偷偷跨到另一条业务线。
+    const selectedScenario = visibleScenarios.value.find(item => item.id === selectedScenarioId.value)
+    if (!selectedScenario) throw new Error(`当前服务未启用${workspaceTitle.value}场景，请先在教师工作台启用。`)
     const currentScenario = scenario.value
+    if (currentScenario.id !== 5) practiceScenarioId.value = currentScenario.id
     // 幼儿场景与企业学员真人监看职责隔离，切换场景时立即关闭并释放监看窗口。
     if (currentScenario.id === 5) cameraMonitorEnabled.value = false
     const selectedChildId = currentScenario.id === 5
@@ -202,24 +224,27 @@ async function startSession() {
         ...(selectedChildId ? { childId: selectedChildId } : {})
       })
     })
+    if (sessionToken !== teacherSpeechSessionToken) return
     sessionId.value = session.id
     messages.value.push({
       speaker: 'AVATAR',
       content: avatarGreeting(currentScenario)
     })
   } catch (error) {
-    errorMessage.value = error.message
+    if (sessionToken === teacherSpeechSessionToken) errorMessage.value = error.message
   } finally {
-    booting.value = false
-    avatarPhase.value = 'idle'
-    await scrollToBottom()
+    if (sessionToken === teacherSpeechSessionToken) {
+      booting.value = false
+      avatarPhase.value = 'idle'
+    }
   }
 }
 
 // 发送学员回答，随后把真实数字人回复追加到对话中。
 async function sendMessage() {
   const content = input.value.trim()
-  if (!content || !sessionId.value || loading.value || report.value) return
+  if (!content || !sessionId.value || sessionBusy.value || report.value) return
+  const sessionToken = teacherSpeechSessionToken
   if (listening.value) stopVoiceInput()
   input.value = ''
   errorMessage.value = ''
@@ -232,6 +257,7 @@ async function sendMessage() {
       method: 'POST',
       body: JSON.stringify({ content, inputType: inputType.value })
     })
+    if (sessionToken !== teacherSpeechSessionToken) return
     messages.value.push({
       speaker: message.speaker,
       content: message.content
@@ -239,12 +265,16 @@ async function sendMessage() {
     avatarPhase.value = 'responding'
     await speak(message.content)
   } catch (error) {
-    errorMessage.value = error.message
-    avatarPhase.value = 'error'
+    if (sessionToken === teacherSpeechSessionToken) {
+      errorMessage.value = error.message
+      avatarPhase.value = 'error'
+    }
   } finally {
-    loading.value = false
-    inputType.value = 'TEXT'
-    await scrollToBottom()
+    if (sessionToken === teacherSpeechSessionToken) {
+      loading.value = false
+      inputType.value = 'TEXT'
+      await scrollToBottom()
+    }
   }
 }
 
@@ -302,22 +332,36 @@ function setAvatarMode(mode) {
   localStorage.setItem('hks-avatar-mode', mode)
 }
 
-// 远程教学使用现有幼儿数字人会话页，入口直接定位到 scenario 5，便于路演时一键展示
-// AI 动作/老师介入两个状态；不复制数字人状态和 TTS 逻辑，避免两套实现漂移。
-async function openRemoteTeaching() {
-  activeView.value = 'remote'
+// 统一所有菜单和“返回实训”入口，防止只改菜单高亮却仍沿用幼儿会话。
+// 已在当前业务会话时保留聊天记录，重复点击入口不会创建多余会话。
+async function openSessionView(view) {
+  if (sessionBusy.value) return
   try {
     if (!scenarios.value.length) await loadScenarios()
-    const childScenario = scenarios.value.find(item => item.id === 5)
-    if (childScenario) {
-      selectedScenarioId.value = childScenario.id
-      await startSession()
-    } else {
-      errorMessage.value = '当前服务未启用幼儿远程教学场景，请先在教师工作台启用。'
+    const targetScenario = view === 'remote'
+      ? scenarios.value.find(item => item.id === 5)
+      : scenarios.value.find(item => item.id === practiceScenarioId.value && item.id !== 5)
+        || scenarios.value.find(item => item.id !== 5)
+    activeView.value = view
+    if (!targetScenario) {
+      sessionId.value = null
+      errorMessage.value = `当前服务未启用${workspaceTitle.value}场景，请先在教师工作台启用。`
+      return
     }
+    if (selectedScenarioId.value === targetScenario.id && sessionId.value) return
+    selectedScenarioId.value = targetScenario.id
+    await startSession()
   } catch (error) {
     errorMessage.value = error.message
   }
+}
+
+function openPractice() {
+  return openSessionView('practice')
+}
+
+function openRemoteTeaching() {
+  return openSessionView('remote')
 }
 
 // 学员真人监看是独立窗口，点击后才申请摄像头权限。
@@ -406,18 +450,20 @@ function toggleVoiceInput() {
 
 // 完成实训并展示四项能力评分。
 async function finishSession() {
-  if (!sessionId.value || evaluating.value || report.value) return
+  if (!sessionId.value || sessionBusy.value || report.value) return
+  const sessionToken = teacherSpeechSessionToken
   evaluating.value = true
   errorMessage.value = ''
   try {
-    report.value = await request('/training-sessions/' + sessionId.value + '/evaluate', {
+    const result = await request('/training-sessions/' + sessionId.value + '/evaluate', {
       method: 'POST',
       body: JSON.stringify({ monitoringEvents: facialEvents.value })
     })
+    if (sessionToken === teacherSpeechSessionToken) report.value = result
   } catch (error) {
-    errorMessage.value = error.message
+    if (sessionToken === teacherSpeechSessionToken) errorMessage.value = error.message
   } finally {
-    evaluating.value = false
+    if (sessionToken === teacherSpeechSessionToken) evaluating.value = false
   }
 }
 
@@ -692,9 +738,22 @@ function previewVoice() {
 
 async function scrollToBottom() {
   await nextTick()
-  if (chatPanel.value) {
-    chatPanel.value.scrollTop = chatPanel.value.scrollHeight
-  }
+  const rows = chatPanel.value?.querySelectorAll('.message-row')
+  const latest = rows?.[rows.length - 1]
+  latest?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+
+// 悬浮输入框的高度会因窄屏换行、试听按钮和语音状态变化，实时同步给 sticky 偏移量。
+let composerResizeObserver = null
+function observeComposerHeight() {
+  composerResizeObserver?.disconnect()
+  composerResizeObserver = null
+  if (!composerElement.value || typeof ResizeObserver === 'undefined') return
+  composerResizeObserver = new ResizeObserver(([entry]) => {
+    const borderBox = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize
+    composerHeight.value = Math.ceil(borderBox?.blockSize || entry.contentRect.height)
+  })
+  composerResizeObserver.observe(composerElement.value)
 }
 
 async function bootPractice() {
@@ -712,9 +771,15 @@ onMounted(() => {
   loadSpeechVoices()
   if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = loadSpeechVoices
 })
+onMounted(observeComposerHeight)
+watch(activeView, async () => {
+  await nextTick()
+  observeComposerHeight()
+})
 onUnmounted(() => {
   stopVoiceInput()
   releaseTtsAudio()
+  composerResizeObserver?.disconnect()
   if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = null
 })
 </script>
@@ -733,11 +798,11 @@ onUnmounted(() => {
 
       <div class="sidebar-context"><i></i><span>演示现场</span><b>LIVE</b></div>
       <div class="nav-label">核心训练</div>
-      <button class="workspace-nav" :class="{ active: activeView === 'practice' }" @click="activeView = 'practice'">
+      <button class="workspace-nav" :class="{ active: activeView === 'practice' }" @click="openPractice" :disabled="sessionBusy">
         <span class="nav-icon">练</span>
         <span><strong>学员实训</strong><small>进入数字人对话</small></span>
       </button>
-      <button class="workspace-nav" :class="{ active: activeView === 'remote' }" @click="openRemoteTeaching">
+      <button class="workspace-nav" :class="{ active: activeView === 'remote' }" @click="openRemoteTeaching" :disabled="sessionBusy">
         <span class="nav-icon remote">远</span>
         <span><strong>数字人远程教学</strong><small>AI 动作 / 老师介入</small></span>
       </button>
@@ -798,11 +863,11 @@ onUnmounted(() => {
     </aside>
 
     <main id="main-content" class="main-content">
-      <ChildLearningPage v-if="activeView === 'child-learning'" @back-to-practice="activeView = 'practice'" />
-      <ParentReportPage v-else-if="activeView === 'parent-report'" @back-to-practice="activeView = 'practice'" />
-      <TeacherDashboard v-else-if="activeView === 'teacher'" @back-to-practice="activeView = 'practice'" />
-      <StudentProgress v-else-if="activeView === 'progress'" @back-to-practice="activeView = 'practice'" />
-      <EcosystemWorkspace v-else-if="activeView === 'ecosystem'" @back-to-practice="activeView = 'practice'" />
+      <ChildLearningPage v-if="activeView === 'child-learning'" @back-to-practice="openPractice" />
+      <ParentReportPage v-else-if="activeView === 'parent-report'" @back-to-practice="openPractice" />
+      <TeacherDashboard v-else-if="activeView === 'teacher'" @back-to-practice="openPractice" />
+      <StudentProgress v-else-if="activeView === 'progress'" @back-to-practice="openPractice" />
+      <EcosystemWorkspace v-else-if="activeView === 'ecosystem'" @back-to-practice="openPractice" />
       <template v-else-if="activeView === 'practice' || activeView === 'remote'">
       <header class="topbar">
         <div>
@@ -836,8 +901,8 @@ onUnmounted(() => {
               <span>{{ scenario.objective }}</span>
             </div>
             <div class="banner-controls">
-              <select v-model="selectedScenarioId" class="scenario-select" :disabled="booting || loading || evaluating" @change="startSession">
-                <option v-for="item in scenarios" :key="item.id" :value="item.id">切换：{{ item.name }}</option>
+              <select v-model="selectedScenarioId" class="scenario-select" :disabled="sessionBusy" @change="startSession">
+                <option v-for="item in visibleScenarios" :key="item.id" :value="item.id">切换：{{ item.name }}</option>
               </select>
               <div class="banner-tag">AI 场景教练</div>
             </div>
@@ -869,7 +934,7 @@ onUnmounted(() => {
             </template>
           </div>
 
-          <div class="composer">
+          <div ref="composerElement" class="composer" :style="{ '--composer-height': `${composerHeight}px` }">
             <textarea
               v-model="input"
               :disabled="!isActive || loading"
