@@ -318,10 +318,74 @@ function applyRelativePoseLimb(object, relativeAngle, alpha) {
   dampRotation(object, { x: base.x, y: base.y, z: base.z + angleDelta(relativeAngle, base.z) }, alpha)
 }
 
+/**
+ * Return a smooth pulse inside a normalized animation interval.  AI mode uses
+ * a short gesture vocabulary instead of mirroring both arms every frame: the
+ * hands open, one hand explains, and the other hand gives a small welcome
+ * cue.  Each cue eases in and out so a mode switch never leaves a hard pose.
+ */
+function intervalPulse(progress, start, end) {
+  if (progress < start || progress > end) return 0
+  const local = (progress - start) / Math.max(end - start, .001)
+  return Math.sin(local * Math.PI) ** 2
+}
+
+function applyBaseAiPose(elapsed, alpha) {
+  const leftUpperBase = baseRotation('leftUpperArm')
+  const leftLowerBase = baseRotation('leftLowerArm')
+  const rightUpperBase = baseRotation('rightUpperArm')
+  const rightLowerBase = baseRotation('rightLowerArm')
+  const leftLegBase = baseRotation('leftLeg')
+  const rightLegBase = baseRotation('rightLeg')
+  const faceBase = baseRotation('face')
+  const humanBase = baseRotation('human')
+
+  // Weight shifts and breathing are deliberately slow and out of phase.  It
+  // gives the generated character a resting balance instead of a mechanical
+  // left/right pendulum.
+  const breath = Math.sin(elapsed * .82 + .35)
+  const weight = Math.sin(elapsed * .43 - .7)
+  const sway = Math.sin(elapsed * .27 + 1.15)
+  const speakingLevel = props.speaking ? 1 : .26
+  const cycle = (elapsed * (props.speaking ? .38 : .16)) % 1
+  const open = intervalPulse(cycle, .06, .23)
+  const explain = intervalPulse(cycle, .31, .49)
+  const welcome = intervalPulse(cycle, .58, .76)
+  const emphasis = Math.sin(elapsed * 1.8 + .9) * .025 * speakingLevel
+
+  // The neutral silhouette is relaxed: elbows stay slightly bent and the
+  // shoulders are not locked to the same angle.  Speaking adds three small,
+  // asymmetric gestures with a long return to neutral.
+  const leftShoulder = -.035 + breath * .018 + open * -.18 + welcome * .13
+  const rightShoulder = .028 - breath * .012 + open * .11 + explain * -.23
+  const leftElbow = .028 + weight * .018 + open * .12 + welcome * -.18
+  const rightElbow = -.018 - weight * .014 + open * -.08 + explain * .19
+  dampRotation(leftUpperArm, { x: leftUpperBase.x, y: leftUpperBase.y, z: leftUpperBase.z + leftShoulder }, alpha)
+  dampRotation(leftLowerArm, { x: leftLowerBase.x + welcome * .05, y: leftLowerBase.y, z: leftLowerBase.z + leftElbow }, alpha)
+  dampRotation(rightUpperArm, { x: rightUpperBase.x, y: rightUpperBase.y, z: rightUpperBase.z + rightShoulder }, alpha)
+  dampRotation(rightLowerArm, { x: rightLowerBase.x + explain * -.05, y: rightLowerBase.y, z: rightLowerBase.z + rightElbow }, alpha)
+
+  // Legs absorb the weight transfer instead of swinging in lockstep.  The
+  // tiny opposite offsets make the whole body feel alive at rest without
+  // suggesting that the character is walking in place.
+  dampRotation(leftLeg, { x: leftLegBase.x + weight * .012, y: leftLegBase.y, z: leftLegBase.z + weight * .026 }, alpha)
+  dampRotation(rightLeg, { x: rightLegBase.x - weight * .008, y: rightLegBase.y, z: rightLegBase.z - weight * .018 }, alpha)
+  dampRotation(faceGroup, {
+    x: faceBase.x + breath * .012 + (props.speaking ? Math.sin(elapsed * 1.05) * .018 : 0),
+    y: faceBase.y + sway * .045 + explain * .04,
+    z: faceBase.z - weight * .022
+  }, alpha)
+  dampRotation(human, {
+    x: humanBase.x + breath * .008,
+    y: humanBase.y + sway * .025,
+    z: humanBase.z + weight * .035
+  }, alpha)
+  human.position.x = THREE.MathUtils.lerp(human.position.x, baseHumanX + sway * .018, alpha)
+  human.position.z = THREE.MathUtils.lerp(human.position.z, baseHumanZ + emphasis, alpha)
+}
+
 function applyMotion(elapsed, delta = 1 / 60) {
   const talking = props.speaking
-  const gesture = talking ? Math.sin(elapsed * 3.2) * .18 : Math.sin(elapsed * 1.25) * .06
-  const gait = Math.sin(elapsed * (talking ? 3.8 : 1.6)) * (talking ? .12 : .055)
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   const pose = smoothTeacherPose()
   // 每帧先回归基准，再叠加当前目标；所有角度均使用同一阻尼系数，
@@ -367,24 +431,7 @@ function applyMotion(elapsed, delta = 1 / 60) {
       human.position.z = THREE.MathUtils.lerp(human.position.z, targetZ, alpha)
     }
   } else {
-    const leftUpperBase = baseRotation('leftUpperArm')
-    const leftLowerBase = baseRotation('leftLowerArm')
-    const rightUpperBase = baseRotation('rightUpperArm')
-    const rightLowerBase = baseRotation('rightLowerArm')
-    const leftLegBase = baseRotation('leftLeg')
-    const rightLegBase = baseRotation('rightLeg')
-    dampRotation(leftUpperArm, { x: leftUpperBase.x, y: leftUpperBase.y, z: leftUpperBase.z + gesture }, alpha)
-    dampRotation(leftLowerArm, { x: leftLowerBase.x, y: leftLowerBase.y, z: leftLowerBase.z - gesture * 1.4 }, alpha)
-    dampRotation(rightUpperArm, { x: rightUpperBase.x, y: rightUpperBase.y, z: rightUpperBase.z - gesture }, alpha)
-    dampRotation(rightLowerArm, { x: rightLowerBase.x, y: rightLowerBase.y, z: rightLowerBase.z + gesture * 1.4 }, alpha)
-    dampRotation(leftLeg, { x: leftLegBase.x, y: leftLegBase.y, z: leftLegBase.z + gait }, alpha)
-    dampRotation(rightLeg, { x: rightLegBase.x, y: rightLegBase.y, z: rightLegBase.z - gait }, alpha)
-    const faceBase = baseRotation('face')
-    const humanBase = baseRotation('human')
-    dampRotation(faceGroup, { x: faceBase.x + Math.sin(elapsed * .8) * .018, y: faceBase.y, z: faceBase.z }, alpha)
-    dampRotation(human, { x: humanBase.x, y: humanBase.y + Math.sin(elapsed * .5) * .045, z: humanBase.z }, alpha)
-    human.position.x = THREE.MathUtils.lerp(human.position.x, baseHumanX, alpha)
-    human.position.z = THREE.MathUtils.lerp(human.position.z, baseHumanZ, alpha)
+    applyBaseAiPose(elapsed, alpha)
   }
   const blink = Math.sin(elapsed * .62) > .996 || Math.sin(elapsed * .62 + 1.7) > .999
   eyeLeft.scale.y = blink ? .08 : 1
