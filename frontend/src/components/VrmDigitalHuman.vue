@@ -25,6 +25,7 @@ let clock
 let baseY = 0
 let lastBlinkAt = 0
 let blinkUntil = 0
+let smoothedPose = []
 const baseBoneRotations = new Map()
 const POSE_BONES = [
   'head', 'neck', 'spine', 'chest',
@@ -110,8 +111,31 @@ function restoreBonePose() {
   })
 }
 
-function posePoint(index) {
-  const point = props.pose?.[index]
+function smoothTeacherPose() {
+  const target = props.motionActive && props.pose?.length >= 29 ? props.pose : []
+  if (!target.length) {
+    smoothedPose = []
+    return smoothedPose
+  }
+  if (smoothedPose.length !== target.length) {
+    smoothedPose = target.map(point => ({ ...point }))
+    return smoothedPose
+  }
+  // MediaPipe 20 FPS 输出与 Three.js 60 FPS 渲染之间做短时插值，
+  // 保持动作连续，同时避免把过度平滑带来的延迟传递给老师。
+  const alpha = .38
+  target.forEach((point, index) => {
+    const current = smoothedPose[index]
+    current.x += (point.x - current.x) * alpha
+    current.y += (point.y - current.y) * alpha
+    current.z += (point.z - current.z) * alpha
+    current.visibility += (point.visibility - current.visibility) * alpha
+  })
+  return smoothedPose
+}
+
+function posePoint(index, pose = smoothedPose) {
+  const point = pose?.[index]
   if (!point || point.visibility < .38) return null
   // MediaPipe 的 y 轴向下；VRM 舞台的 y 轴向上。
   return { x: point.x, y: 1 - point.y, z: point.z || 0 }
@@ -135,7 +159,7 @@ function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35) {
   bone.rotation.z = base.z + delta
 }
 
-function applyTeacherPose() {
+function applyTeacherPose(pose = smoothedPose) {
   // 髋、膝、踝分别使用 23~28 点；没有完整的 29 个关键点时不做半身映射，
   // 避免老师短暂出画面时把数字人的腿骨旋到错误角度。
   if (!props.motionActive || props.pose.length < 29 || !vrm) {
@@ -151,11 +175,11 @@ function applyTeacherPose() {
     bone.rotation.y = rotation.y
     bone.rotation.z = rotation.z
   })
-  const nose = posePoint(0)
-  const leftShoulder = posePoint(11)
-  const rightShoulder = posePoint(12)
-  const leftHip = posePoint(23)
-  const rightHip = posePoint(24)
+  const nose = posePoint(0, pose)
+  const leftShoulder = posePoint(11, pose)
+  const rightShoulder = posePoint(12, pose)
+  const leftHip = posePoint(23, pose)
+  const rightHip = posePoint(24, pose)
   if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
     restoreBonePose()
     return
@@ -253,7 +277,8 @@ function animate() {
   const elapsed = clock.elapsedTime
   if (vrm) {
     vrm.scene.position.y = baseY + Math.sin(elapsed * 1.3) * .018
-    applyTeacherPose()
+    const pose = smoothTeacherPose()
+    applyTeacherPose(pose)
     applyAiMotion(elapsed)
     updateExpressions(elapsed)
     vrm.update(delta)

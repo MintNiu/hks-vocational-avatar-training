@@ -14,6 +14,9 @@ const props = defineProps({
 const emit = defineEmits(['pose-update', 'camera-state', 'motion-event', 'teacher-speech', 'speech-state'])
 
 const videoRef = ref(null)
+const previewVideoRef = ref(null)
+const skeletonCanvasRef = ref(null)
+const previewSkeletonCanvasRef = ref(null)
 const cameraState = ref('idle')
 const cameraError = ref('')
 const poseState = ref('idle')
@@ -21,6 +24,7 @@ const speechState = ref('idle')
 const speechTranscript = ref('')
 const motionEventText = ref('')
 const speaking = ref(false)
+const previewOpen = ref(false)
 
 const speechStateText = computed(() => ({
   idle: '未开启',
@@ -38,6 +42,18 @@ let lastPoseAt = 0
 let speechRecognition = null
 let lastMotionEventAt = 0
 let cameraRequestId = 0
+let latestPose = []
+// 姿态推理是最耗时的一步；把推理频率固定在约 20 FPS，交给数字人渲染器
+// 在 60 FPS 画面中做短时插值，避免“追帧”造成卡顿和输入延迟。
+const POSE_FRAME_INTERVAL = 50
+
+// MediaPipe Pose 的 33 点骨架连接关系，只绘制识别结果，不保存或上传原始画面。
+const SKELETON_EDGES = [
+  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+  [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
+  [24, 26], [26, 28], [27, 29], [29, 31], [28, 30], [30, 32],
+  [0, 11], [0, 12]
+]
 
 // MediaPipe 运行时优先从随前端发布的静态资源加载，路演时不依赖外网。
 // CDN 只作为本地资源损坏或部署遗漏时的兜底，不改变姿态识别 API。
@@ -62,6 +78,69 @@ function emitMotionEvent(eventType, label) {
     label,
     occurredAt: new Date(now).toISOString()
   })
+}
+
+function drawSkeleton(canvas, landmarks, mirror = true) {
+  if (!canvas) return
+  const container = canvas.parentElement
+  const width = container?.clientWidth || 1
+  const height = container?.clientHeight || 1
+  const ratio = Math.min(window.devicePixelRatio || 1, 2)
+  const pixelWidth = Math.max(1, Math.round(width * ratio))
+  const pixelHeight = Math.max(1, Math.round(height * ratio))
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth
+    canvas.height = pixelHeight
+  }
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.setTransform(ratio, 0, 0, ratio, 0, 0)
+  context.clearRect(0, 0, width, height)
+  if (!landmarks?.length) return
+  const point = index => {
+    const item = landmarks[index]
+    if (!item || item.visibility < .38) return null
+    return { x: (mirror ? 1 - item.x : item.x) * width, y: item.y * height }
+  }
+  context.lineWidth = Math.max(1.2, width / 95)
+  context.lineCap = 'round'
+  context.strokeStyle = 'rgba(102,239,230,.92)'
+  SKELETON_EDGES.forEach(([fromIndex, toIndex]) => {
+    const from = point(fromIndex)
+    const to = point(toIndex)
+    if (!from || !to) return
+    context.beginPath()
+    context.moveTo(from.x, from.y)
+    context.lineTo(to.x, to.y)
+    context.stroke()
+  })
+  context.fillStyle = '#c6fffb'
+  landmarks.forEach((_, index) => {
+    const item = point(index)
+    if (!item) return
+    context.beginPath()
+    context.arc(item.x, item.y, Math.max(1.7, width / 150), 0, Math.PI * 2)
+    context.fill()
+  })
+}
+
+function refreshSkeleton(landmarks) {
+  drawSkeleton(skeletonCanvasRef.value, landmarks)
+  drawSkeleton(previewSkeletonCanvasRef.value, landmarks)
+}
+
+async function togglePreview() {
+  previewOpen.value = !previewOpen.value
+  if (!previewOpen.value) {
+    if (previewVideoRef.value) previewVideoRef.value.srcObject = null
+    return
+  }
+  await nextTick()
+  if (previewVideoRef.value && stream) {
+    previewVideoRef.value.srcObject = stream
+    await previewVideoRef.value.play().catch(() => {})
+  }
+  refreshSkeleton(latestPose)
 }
 
 function loadScript(src) {
@@ -103,25 +182,29 @@ function handlePoseResult(results) {
   const landmarks = results?.poseLandmarks || []
   if (!landmarks.length) {
     poseState.value = 'no-body'
+    latestPose = []
+    refreshSkeleton(latestPose)
     emitMotionEvent('BODY_NOT_DETECTED', '未检测到老师全身，请退后并保持在镜头内')
     emit('pose-update', [])
     return
   }
   poseState.value = 'tracking'
   motionEventText.value = ''
-  emit('pose-update', landmarks.map(point => ({
+  latestPose = landmarks.map(point => ({
     x: Number(point.x || 0),
     y: Number(point.y || 0),
     z: Number(point.z || 0),
     visibility: Number(point.visibility ?? 1)
-  })))
+  }))
+  refreshSkeleton(latestPose)
+  emit('pose-update', latestPose)
 }
 
 async function poseLoop() {
   if (!props.enabled || cameraState.value !== 'ready' || !pose || !videoRef.value) return
   poseFrame = window.requestAnimationFrame(poseLoop)
   const now = performance.now()
-  if (poseBusy || now - lastPoseAt < 66 || videoRef.value.readyState < 2) return
+  if (poseBusy || now - lastPoseAt < POSE_FRAME_INTERVAL || videoRef.value.readyState < 2) return
   poseBusy = true
   lastPoseAt = now
   try {
@@ -141,7 +224,9 @@ async function startPose() {
     pose = new window.Pose({ locateFile: file => poseAssetRoot + file })
     pose.setOptions({
       modelComplexity: 0,
-      smoothLandmarks: true,
+      // MediaPipe 自带平滑会增加一层时间延迟；数字人侧使用更短的
+      // 渲染插值，响应老师动作更快，也能在丢帧时保持连续。
+      smoothLandmarks: false,
       enableSegmentation: false,
       minDetectionConfidence: 0.55,
       minTrackingConfidence: 0.55
@@ -168,7 +253,9 @@ async function startCamera() {
   setCameraState('requesting')
   try {
     const nextStream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 960 }, height: { ideal: 540 }, facingMode: 'user' },
+      // Lite 模型在 640×360 下足够支撑全身关键点，降低输入像素能显著
+      // 缩短 WASM/GPU 推理时间；最终画面仍由右侧数字人以高帧率渲染。
+      video: { width: { ideal: 640, max: 640 }, height: { ideal: 360, max: 360 }, facingMode: 'user' },
       audio: false
     })
     if (!props.enabled || requestId !== cameraRequestId) {
@@ -181,6 +268,13 @@ async function startCamera() {
     if (videoRef.value) {
       videoRef.value.srcObject = stream
       await videoRef.value.play().catch(() => {})
+    }
+    if (previewOpen.value) {
+      await nextTick()
+      if (previewVideoRef.value) {
+        previewVideoRef.value.srcObject = stream
+        await previewVideoRef.value.play().catch(() => {})
+      }
     }
     await startPose()
   } catch (error) {
@@ -259,6 +353,10 @@ function stopCamera() {
   stream?.getTracks().forEach(track => track.stop())
   stream = null
   if (videoRef.value) videoRef.value.srcObject = null
+  if (previewVideoRef.value) previewVideoRef.value.srcObject = null
+  latestPose = []
+  refreshSkeleton(latestPose)
+  previewOpen.value = false
   stopSpeech()
   emit('pose-update', [])
   if (cameraState.value !== 'idle') setCameraState('idle')
@@ -286,12 +384,14 @@ onBeforeUnmount(stopCamera)
     <div class="teacher-motion-body">
       <div class="teacher-camera-stage">
         <video ref="videoRef" autoplay muted playsinline></video>
+        <canvas ref="skeletonCanvasRef" class="teacher-skeleton-canvas" aria-hidden="true"></canvas>
         <div v-if="cameraState !== 'ready'" class="teacher-camera-placeholder">
           <span class="camera-fallback-orbit"></span>
           <strong>{{ cameraState === 'requesting' ? '正在接入老师摄像头' : '老师摄像头待开启' }}</strong>
           <small>{{ cameraError || '动作只在本机处理，视频不会上传' }}</small>
         </div>
         <div v-else class="teacher-camera-badge"><i></i> 本地视频 · {{ poseState === 'tracking' ? '全身识别' : '视频已连接' }}</div>
+        <button v-if="cameraState === 'ready'" type="button" class="teacher-preview-button" @click="togglePreview">放大预览</button>
       </div>
       <div class="teacher-motion-actions">
         <div class="teacher-motion-copy">
@@ -306,5 +406,22 @@ onBeforeUnmount(stopCamera)
         <div v-if="speechTranscript" class="teacher-speech-transcript">{{ speechTranscript }}</div>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="previewOpen" class="teacher-preview-modal" role="dialog" aria-modal="true" aria-label="老师摄像头放大预览">
+        <div class="teacher-preview-backdrop" @click="togglePreview"></div>
+        <div class="teacher-preview-panel">
+          <div class="teacher-preview-heading">
+            <div><span class="eyebrow">TEACHER CAMERA</span><strong>老师动作骨架预览</strong></div>
+            <button type="button" class="teacher-preview-close" aria-label="关闭预览" @click="togglePreview">×</button>
+          </div>
+          <div class="teacher-preview-stage">
+            <video ref="previewVideoRef" autoplay muted playsinline></video>
+            <canvas ref="previewSkeletonCanvasRef" class="teacher-skeleton-canvas" aria-hidden="true"></canvas>
+            <span class="teacher-preview-badge"><i></i> 本地处理 · 不上传视频</span>
+          </div>
+          <div class="teacher-preview-help">青色骨架表示已识别的 33 个关键点；请保持头、肩、髋、膝和踝在画面内。</div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

@@ -29,6 +29,7 @@ let rightUpperArm
 let rightLowerArm
 let leftLeg
 let rightLeg
+let smoothedPose = []
 
 function material(color, roughness = .62, metalness = .04) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness })
@@ -178,9 +179,31 @@ function addBody() {
   human.add(leftLeg, rightLeg)
 }
 
-function getPoseAngle(start, end, fallback) {
-  const from = props.pose?.[start]
-  const to = props.pose?.[end]
+function smoothTeacherPose() {
+  const target = props.motionActive && props.pose?.length >= 29 ? props.pose : []
+  if (!target.length) {
+    smoothedPose = []
+    return smoothedPose
+  }
+  if (smoothedPose.length !== target.length) {
+    smoothedPose = target.map(point => ({ ...point }))
+    return smoothedPose
+  }
+  // 60 FPS 渲染中对 20 FPS 姿态结果做短时插值，响应更快且不会抖动。
+  const alpha = .38
+  target.forEach((point, index) => {
+    const current = smoothedPose[index]
+    current.x += (point.x - current.x) * alpha
+    current.y += (point.y - current.y) * alpha
+    current.z += (point.z - current.z) * alpha
+    current.visibility += (point.visibility - current.visibility) * alpha
+  })
+  return smoothedPose
+}
+
+function getPoseAngle(start, end, fallback, pose = smoothedPose) {
+  const from = pose?.[start]
+  const to = pose?.[end]
   if (!from || !to || from.visibility < .38 || to.visibility < .38) return fallback
   // MediaPipe y 轴向下，Three.js 人像 y 轴向上，因此取反。
   return Math.atan2(-(to.y - from.y), (1 - to.x) - (1 - from.x))
@@ -192,18 +215,19 @@ function applyMotion(elapsed) {
   const gait = Math.sin(elapsed * (talking ? 3.8 : 1.6)) * (talking ? .12 : .055)
   // MediaPipe Pose 输出 33 点；只有在躯干、髋、膝和踝同时可用时才进入
   // 全身映射，避免老师短暂出画面时把局部动作误认为完整姿态。
-  if (props.motionActive && props.pose.length >= 29) {
-    leftUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(11, 13, .55) - .2, -1.2, 1.2)
-    leftLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(13, 15, .35) - .55, -1.4, 1.4)
-    rightUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(12, 14, 2.6) + .2, -1.2, 1.2)
-    rightLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(14, 16, 2.8) - 2.45, -1.4, 1.4)
-    leftLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(23, 25, -1.62) + 1.62, -.55, .55)
-    rightLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(24, 26, -1.52) + 1.52, -.55, .55)
-    const nose = props.pose[0]
-    const shoulderLeft = props.pose[11]
-    const shoulderRight = props.pose[12]
-    const hipLeft = props.pose[23]
-    const hipRight = props.pose[24]
+  const pose = smoothTeacherPose()
+  if (props.motionActive && pose.length >= 29) {
+    leftUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(11, 13, .55, pose) - .2, -1.2, 1.2)
+    leftLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(13, 15, .35, pose) - .55, -1.4, 1.4)
+    rightUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(12, 14, 2.6, pose) + .2, -1.2, 1.2)
+    rightLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(14, 16, 2.8, pose) - 2.45, -1.4, 1.4)
+    leftLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(23, 25, -1.62, pose) + 1.62, -.55, .55)
+    rightLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(24, 26, -1.52, pose) + 1.52, -.55, .55)
+    const nose = pose[0]
+    const shoulderLeft = pose[11]
+    const shoulderRight = pose[12]
+    const hipLeft = pose[23]
+    const hipRight = pose[24]
     if (nose && shoulderLeft && shoulderRight && hipLeft && hipRight) {
       const shoulderX = (shoulderLeft.x + shoulderRight.x) / 2
       const shoulderY = (shoulderLeft.y + shoulderRight.y) / 2
