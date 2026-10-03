@@ -52,10 +52,15 @@ let speechRecognition = null
 let lastMotionEventAt = 0
 let cameraRequestId = 0
 let latestPose = []
+let stablePose = []
+let stablePoseAt = 0
 let dragState = null
 // 姿态推理是最耗时的一步；把推理频率固定在约 20 FPS，交给数字人渲染器
 // 在 60 FPS 画面中做短时插值，避免“追帧”造成卡顿和输入延迟。
 const POSE_FRAME_INTERVAL = 50
+// 摄像头帧偶尔会在 1~3 帧内丢失；短暂保留上一帧能避免数字人四肢瞬间回弹到默认姿态。
+// 超过这个窗口仍会清空姿态，确保老师离开镜头后不会继续做动作。
+const POSE_STALE_GRACE_MS = 180
 
 // MediaPipe Pose 的 33 点骨架连接关系，只绘制识别结果，不保存或上传原始画面。
 const SKELETON_EDGES = [
@@ -139,6 +144,50 @@ function refreshSkeleton(landmarks) {
   drawSkeleton(previewSkeletonCanvasRef.value, landmarks)
 }
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function finite(value, fallback = 0) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+
+/**
+ * 把 MediaPipe 输出收敛为数字人共用的姿态契约。
+ *
+ * 坐标保持 MediaPipe 的 image-normalized 约定（x 从左到右、y 从上到下），
+ * 不在采集端做镜像或单位换算。3D 全息和真人数字人可以据此各自处理
+ * 左右骨骼与坐标轴，避免预览画面镜像后造成左右肢体错配。
+ * 置信度高的点响应更快，置信度低的点适当平滑，兼顾动作跟手和稳定性。
+ */
+function normalizePose(landmarks) {
+  return landmarks.map((point, index) => {
+    const previous = stablePose[index]
+    const visibility = clamp(
+      Math.min(finite(point?.visibility, 1), finite(point?.presence, 1)),
+      0,
+      1
+    )
+    const source = {
+      x: clamp(finite(point?.x), 0, 1),
+      y: clamp(finite(point?.y), 0, 1),
+      z: finite(point?.z),
+      visibility
+    }
+    if (!previous) return source
+
+    // 低置信度时降低滤波增益来压住抖动；高置信度仍保持较快响应。
+    const alpha = 0.42 + visibility * 0.3
+    return {
+      x: previous.x + (source.x - previous.x) * alpha,
+      y: previous.y + (source.y - previous.y) * alpha,
+      z: previous.z + (source.z - previous.z) * alpha,
+      visibility: previous.visibility + (source.visibility - previous.visibility) * 0.65
+    }
+  })
+}
+
 async function togglePreview() {
   previewOpen.value = !previewOpen.value
   if (!previewOpen.value) {
@@ -219,7 +268,18 @@ function handlePoseResult(results) {
   const landmarks = results?.poseLandmarks || []
   if (!landmarks.length) {
     poseState.value = 'no-body'
+    const now = performance.now()
+    // 短暂丢帧时继续输出上一帧，避免模型在“有/无姿态”之间来回切换。
+    // 这里不伪造新位置；超过宽限期后才真正清空姿态。
+    if (stablePose.length && now - stablePoseAt <= POSE_STALE_GRACE_MS) {
+      latestPose = stablePose.map(point => ({ ...point }))
+      refreshSkeleton(latestPose)
+      emit('pose-update', latestPose)
+      emitMotionEvent('BODY_NOT_DETECTED', '姿态短暂丢失，正在保持上一帧动作')
+      return
+    }
     latestPose = []
+    stablePose = []
     refreshSkeleton(latestPose)
     emitMotionEvent('BODY_NOT_DETECTED', '未检测到老师全身，请退后并保持在镜头内')
     emit('pose-update', [])
@@ -227,12 +287,9 @@ function handlePoseResult(results) {
   }
   poseState.value = 'tracking'
   motionEventText.value = ''
-  latestPose = landmarks.map(point => ({
-    x: Number(point.x || 0),
-    y: Number(point.y || 0),
-    z: Number(point.z || 0),
-    visibility: Number(point.visibility ?? 1)
-  }))
+  latestPose = normalizePose(landmarks)
+  stablePose = latestPose.map(point => ({ ...point }))
+  stablePoseAt = performance.now()
   refreshSkeleton(latestPose)
   emit('pose-update', latestPose)
 }
@@ -392,6 +449,8 @@ function stopCamera() {
   if (videoRef.value) videoRef.value.srcObject = null
   if (previewVideoRef.value) previewVideoRef.value.srcObject = null
   latestPose = []
+  stablePose = []
+  stablePoseAt = 0
   refreshSkeleton(latestPose)
   previewOpen.value = false
   stopSpeech()
