@@ -39,8 +39,13 @@ let speechRecognition = null
 let lastMotionEventAt = 0
 let cameraRequestId = 0
 
-const POSE_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js'
+// MediaPipe 运行时优先从随前端发布的静态资源加载，路演时不依赖外网。
+// CDN 只作为本地资源损坏或部署遗漏时的兜底，不改变姿态识别 API。
+const POSE_LOCAL_SCRIPT_URL = '/vendor/mediapipe/pose/pose.js'
+const POSE_LOCAL_ROOT = '/vendor/mediapipe/pose/'
+const POSE_CDN_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js'
 const POSE_CDN_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/'
+let poseAssetRoot = POSE_LOCAL_ROOT
 
 function setCameraState(state) {
   cameraState.value = state
@@ -59,9 +64,8 @@ function emitMotionEvent(eventType, label) {
   })
 }
 
-function loadPoseScript() {
-  if (window.Pose) return Promise.resolve()
-  const existing = document.querySelector('script[data-hks-pose]')
+function loadScript(src) {
+  const existing = document.querySelector(`script[data-hks-pose][src="${src}"]`)
   if (existing) {
     return new Promise((resolve, reject) => {
       existing.addEventListener('load', resolve, { once: true })
@@ -70,13 +74,29 @@ function loadPoseScript() {
   }
   return new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = POSE_SCRIPT_URL
+    script.src = src
     script.async = true
     script.dataset.hksPose = 'true'
     script.onload = resolve
-    script.onerror = reject
+    script.onerror = () => {
+      script.remove()
+      reject(new Error(`MediaPipe Pose 脚本加载失败：${src}`))
+    }
     document.head.appendChild(script)
   })
+}
+
+async function loadPoseScript() {
+  if (window.Pose) return
+  try {
+    poseAssetRoot = POSE_LOCAL_ROOT
+    await loadScript(POSE_LOCAL_SCRIPT_URL)
+    if (window.Pose) return
+  } catch {
+    // 本地静态资源不可用时再尝试 CDN，保证已有部署仍可运行。
+  }
+  poseAssetRoot = POSE_CDN_ROOT
+  await loadScript(POSE_CDN_SCRIPT_URL)
 }
 
 function handlePoseResult(results) {
@@ -118,7 +138,7 @@ async function startPose() {
   try {
     await loadPoseScript()
     if (!window.Pose) throw new Error('姿态模型不可用')
-    pose = new window.Pose({ locateFile: file => POSE_CDN_ROOT + file })
+    pose = new window.Pose({ locateFile: file => poseAssetRoot + file })
     pose.setOptions({
       modelComplexity: 0,
       smoothLandmarks: true,

@@ -39,8 +39,12 @@ let cameraRequestId = 0
 
 // Chrome 桌面端并不稳定提供原生 FaceDetector，使用 MediaPipe Face Mesh 作为跨浏览器兜底。
 // 关键点只在浏览器内存中计算，后端只接收可解释的状态事件。
-const FACE_MESH_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js'
+// Face Mesh 随前端一同发布，优先使用本地资源完成离线识别；CDN 仅作兜底。
+const FACE_MESH_LOCAL_SCRIPT_URL = '/vendor/mediapipe/face-mesh/face_mesh.js'
+const FACE_MESH_LOCAL_ROOT = '/vendor/mediapipe/face-mesh/'
+const FACE_MESH_CDN_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js'
 const FACE_MESH_CDN_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/'
+let faceMeshAssetRoot = FACE_MESH_LOCAL_ROOT
 
 const modeLabel = computed(() => ({
   '2D': '2D Vtuber',
@@ -79,9 +83,8 @@ function stopCamera() {
   updateCameraState('idle')
 }
 
-function loadFaceMeshScript() {
-  if (window.FaceMesh) return Promise.resolve()
-  const existing = document.querySelector('script[data-hks-face-mesh]')
+function loadFaceMeshScriptFile(src) {
+  const existing = document.querySelector(`script[data-hks-face-mesh][src="${src}"]`)
   if (existing) {
     return new Promise((resolve, reject) => {
       existing.addEventListener('load', resolve, { once: true })
@@ -90,13 +93,29 @@ function loadFaceMeshScript() {
   }
   return new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = FACE_MESH_SCRIPT_URL
+    script.src = src
     script.async = true
     script.dataset.hksFaceMesh = 'true'
     script.onload = resolve
-    script.onerror = reject
+    script.onerror = () => {
+      script.remove()
+      reject(new Error(`MediaPipe Face Mesh 脚本加载失败：${src}`))
+    }
     document.head.appendChild(script)
   })
+}
+
+async function loadFaceMeshScript() {
+  if (window.FaceMesh) return
+  try {
+    faceMeshAssetRoot = FACE_MESH_LOCAL_ROOT
+    await loadFaceMeshScriptFile(FACE_MESH_LOCAL_SCRIPT_URL)
+    if (window.FaceMesh) return
+  } catch {
+    // 本地资源缺失时尝试 CDN，避免影响已有环境。
+  }
+  faceMeshAssetRoot = FACE_MESH_CDN_ROOT
+  await loadFaceMeshScriptFile(FACE_MESH_CDN_SCRIPT_URL)
 }
 
 async function getFaceDetector() {
@@ -115,7 +134,7 @@ async function getFaceDetector() {
     try {
       await loadFaceMeshScript()
       if (!window.FaceMesh) return null
-      const instance = new window.FaceMesh({ locateFile: file => FACE_MESH_CDN_ROOT + file })
+      const instance = new window.FaceMesh({ locateFile: file => faceMeshAssetRoot + file })
       instance.setOptions({
         maxNumFaces: 1,
         refineLandmarks: true,
