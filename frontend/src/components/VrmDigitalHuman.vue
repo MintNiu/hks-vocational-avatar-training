@@ -31,7 +31,7 @@ let smoothedPose = []
 let poseLostFrames = 0
 const baseBoneRotations = new Map()
 const POSE_BONES = [
-  'head', 'neck', 'spine', 'chest',
+  'hips', 'head', 'neck', 'spine', 'chest', 'leftHand', 'rightHand',
   'leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm',
   'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'
 ]
@@ -188,9 +188,6 @@ function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35, alp
 
 function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
-  // 无论当前帧是否完整，先向 VRM 原始姿态收敛，再叠加老师的目标角度。
-  // 这样切换老师介入/AI 时不会残留上一种动作。
-  restoreBonePose(delta)
   if (!props.motionActive || pose.length < 29 || !vrm) {
     if (vrm) {
       vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, alpha)
@@ -198,6 +195,9 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
     }
     return
   }
+  // 老师介入时先向 VRM 原始姿态收敛，再叠加老师的目标角度；AI 待机由
+  // applyAiMotion 自己完成平滑归位，避免每帧先恢复 T-Pose 导致动作僵硬。
+  restoreBonePose(delta)
   const nose = posePoint(0, pose)
   const leftShoulder = posePoint(11, pose)
   const rightShoulder = posePoint(12, pose)
@@ -250,66 +250,80 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, targetZ, alpha)
 }
 
-// AI 动作模式不申请摄像头，使用播报节奏驱动轻微点头和身体呼吸，让回复有可见反馈。
+function idleBoneTarget(name, offsets, alpha) {
+  const bone = getBone(name)
+  const base = baseBoneRotations.get(name)
+  if (!bone || !base) return
+  smoothBoneRotation(bone, {
+    x: base.x + (offsets.x || 0),
+    y: base.y + (offsets.y || 0),
+    z: base.z + (offsets.z || 0)
+  }, alpha)
+}
+
+function positiveWave(value) {
+  return Math.pow(Math.max(0, Math.sin(value)), 2)
+}
+
+// AI 动作模式不申请摄像头。数字人采用“自然待机 + 播报手势”两层动作组：
+// 待机时呼吸、重心、视线和手腕都有异步微动，播报时再加入分段抬手/点头，
+// 让模型脱离 VRM 默认 T-Pose，同时保留老师介入后的平滑归位。
 function applyAiMotion(elapsed, delta = 1 / 60) {
   if (props.motionActive || !vrm) return
-  const head = getBone('head')
-  const neck = getBone('neck')
-  const chest = getBone('chest')
-  const leftUpperArm = getBone('leftUpperArm')
-  const leftLowerArm = getBone('leftLowerArm')
-  const rightUpperArm = getBone('rightUpperArm')
-  const rightLowerArm = getBone('rightLowerArm')
-  const leftUpperLeg = getBone('leftUpperLeg')
-  const leftLowerLeg = getBone('leftLowerLeg')
-  const rightUpperLeg = getBone('rightUpperLeg')
-  const rightLowerLeg = getBone('rightLowerLeg')
-  const headBase = baseBoneRotations.get('head')
-  const neckBase = baseBoneRotations.get('neck')
-  const chestBase = baseBoneRotations.get('chest')
-  const leftUpperBase = baseBoneRotations.get('leftUpperArm')
-  const leftLowerBase = baseBoneRotations.get('leftLowerArm')
-  const rightUpperBase = baseBoneRotations.get('rightUpperArm')
-  const rightLowerBase = baseBoneRotations.get('rightLowerArm')
-  const leftUpperLegBase = baseBoneRotations.get('leftUpperLeg')
-  const leftLowerLegBase = baseBoneRotations.get('leftLowerLeg')
-  const rightUpperLegBase = baseBoneRotations.get('rightUpperLeg')
-  const rightLowerLegBase = baseBoneRotations.get('rightLowerLeg')
-  const level = props.speaking ? 1 : .32
-  const nod = Math.sin(elapsed * (props.speaking ? 2.7 : 1.25)) * .035 * level
-  // VRM 的部分模型四肢默认接近垂直，给肩膀和前臂加入反向小幅手势，
-  // 让 AI 模式也有可见的四肢反馈，而不是只有头部点动。
-  const gesture = Math.sin(elapsed * (props.speaking ? 3.1 : 1.15)) * .16 * level
-  const gait = Math.sin(elapsed * (props.speaking ? 3.8 : 1.45)) * .1 * level
-  if (head && headBase) {
-    head.rotation.x = headBase.x + nod
-    head.rotation.z = headBase.z + Math.sin(elapsed * .9) * .018 * level
-  }
-  if (neck && neckBase) neck.rotation.x = neckBase.x + nod * .35
-  if (chest && chestBase) chest.rotation.y = chestBase.y + Math.sin(elapsed * 1.3) * .012 * level
-  if (leftUpperArm && leftUpperBase) leftUpperArm.rotation.z = leftUpperBase.z + gesture
-  if (leftLowerArm && leftLowerBase) leftLowerArm.rotation.z = leftLowerBase.z - gesture * 1.4
-  if (rightUpperArm && rightUpperBase) rightUpperArm.rotation.z = rightUpperBase.z - gesture
-  if (rightLowerArm && rightLowerBase) rightLowerArm.rotation.z = rightLowerBase.z + gesture * 1.4
-  if (leftUpperLeg && leftUpperLegBase) {
-    leftUpperLeg.rotation.z = leftUpperLegBase.z + gait
-    leftUpperLeg.rotation.x = leftUpperLegBase.x + gait * .35
-  }
-  if (leftLowerLeg && leftLowerLegBase) {
-    leftLowerLeg.rotation.z = leftLowerLegBase.z - gait * 1.2
-    leftLowerLeg.rotation.x = leftLowerLegBase.x - gait * .28
-  }
-  if (rightUpperLeg && rightUpperLegBase) {
-    rightUpperLeg.rotation.z = rightUpperLegBase.z - gait
-    rightUpperLeg.rotation.x = rightUpperLegBase.x - gait * .35
-  }
-  if (rightLowerLeg && rightLowerLegBase) {
-    rightLowerLeg.rotation.z = rightLowerLegBase.z + gait * 1.2
-    rightLowerLeg.rotation.x = rightLowerLegBase.x + gait * .28
-  }
-  const resetAlpha = 1 - Math.exp(-10 * Math.max(delta, 0.001))
-  vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, resetAlpha)
-  vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, baseSceneZ, resetAlpha)
+  const alpha = 1 - Math.exp(-9 * Math.max(delta, 0.001))
+  const breath = Math.sin(elapsed * 1.15)
+  const sway = Math.sin(elapsed * .52)
+  const leftArmSway = Math.sin(elapsed * .78 + .55)
+  const rightArmSway = Math.sin(elapsed * .78 - .35)
+  const talking = props.speaking ? 1 : .18
+  // 播报时两侧轮流承担手势，形成“解释/回应”的节奏；未播报时只保留很小
+  // 的手臂回弹，避免模型像木偶一样左右同步摆动。
+  const rightGesture = props.speaking ? positiveWave(elapsed * 1.08 + .45) : 0
+  const leftGesture = props.speaking ? positiveWave(elapsed * 1.08 + 2.55) : 0
+  const nod = Math.sin(elapsed * (props.speaking ? 2.45 : .72)) * (.026 + .012 * talking)
+
+  idleBoneTarget('hips', { x: breath * .008, z: sway * .018 }, alpha)
+  idleBoneTarget('spine', { x: breath * .018, z: sway * .018 }, alpha)
+  idleBoneTarget('chest', { x: breath * .026, y: sway * .012, z: sway * .028 }, alpha)
+  idleBoneTarget('neck', { x: nod * .35, y: Math.sin(elapsed * .39 + 1) * .018, z: Math.sin(elapsed * .55) * .014 }, alpha)
+  idleBoneTarget('head', {
+    x: nod + Math.sin(elapsed * .47) * .028,
+    y: Math.sin(elapsed * .33 + .8) * .075 + (rightGesture - leftGesture) * .025,
+    z: Math.sin(elapsed * .58 + .5) * .022
+  }, alpha)
+
+  // VRM 默认手臂是水平 T-Pose：左臂向下为正 Z，右臂向下为负 Z。
+  // 约 50° 的基础下垂加轻微不对称摆动，落在自然站姿而不是 T-Pose。
+  idleBoneTarget('leftUpperArm', {
+    x: .045 + leftGesture * -.14,
+    z: .86 + leftArmSway * .045 - leftGesture * .36
+  }, alpha)
+  idleBoneTarget('leftLowerArm', {
+    x: -.03 + leftGesture * .08,
+    z: .28 - leftArmSway * .055 - leftGesture * .2
+  }, alpha)
+  idleBoneTarget('rightUpperArm', {
+    x: -.06 + rightGesture * .13,
+    z: -.9 + rightArmSway * .05 + rightGesture * .42
+  }, alpha)
+  idleBoneTarget('rightLowerArm', {
+    x: .035 - rightGesture * .07,
+    z: -.31 - rightArmSway * .06 - rightGesture * .22
+  }, alpha)
+  idleBoneTarget('leftHand', { y: Math.sin(elapsed * 1.1 + .4) * .06, z: leftGesture * -.16 }, alpha)
+  idleBoneTarget('rightHand', { y: Math.sin(elapsed * 1.1 + 2.1) * .06, z: rightGesture * .16 }, alpha)
+
+  const footShift = sway * .012
+  idleBoneTarget('leftUpperLeg', { z: footShift, x: Math.max(0, -sway) * .012 }, alpha)
+  idleBoneTarget('rightUpperLeg', { z: footShift, x: Math.max(0, sway) * -.012 }, alpha)
+  idleBoneTarget('leftLowerLeg', { x: Math.max(0, -sway) * .018 }, alpha)
+  idleBoneTarget('rightLowerLeg', { x: Math.max(0, sway) * .018 }, alpha)
+
+  const positionAlpha = 1 - Math.exp(-5 * Math.max(delta, 0.001))
+  const targetX = baseSceneX + sway * .012
+  const targetZ = baseSceneZ + Math.sin(elapsed * .42 + 1.1) * .006
+  vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, targetX, positionAlpha)
+  vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, targetZ, positionAlpha)
 }
 
 function animate() {
