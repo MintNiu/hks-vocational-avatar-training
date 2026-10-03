@@ -661,7 +661,8 @@ function applyVrmChain(upper, lower, upperName, lowerName, start, target, pole, 
   const baseEnd = baseBoneWorldPositions.get(lowerName === 'leftLowerArm' || lowerName === 'rightLowerArm'
     ? (lowerName.startsWith('left') ? 'leftHand' : 'rightHand')
     : (lowerName.startsWith('left') ? 'leftFoot' : 'rightFoot'))
-  const upperLength = baseElbow ? start.distanceTo(baseElbow) * lengthScale : .35
+  const baseStart = baseBoneWorldPositions.get(upperName)
+  const upperLength = baseStart && baseElbow ? baseStart.distanceTo(baseElbow) * lengthScale : .35
   const lowerLength = baseElbow && baseEnd ? baseElbow.distanceTo(baseEnd) * lengthScale : .32
   const solved = solveTwoBone(start, target, Math.max(upperLength, .05), Math.max(lowerLength, .05), pole)
   if (!solved) return

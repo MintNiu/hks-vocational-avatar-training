@@ -759,9 +759,12 @@ function applyRealLeg(side, pose, center, alpha) {
   setRealTwoBone(upper, lower, modelHip, modelAnkle, modelKnee, REAL_UPPER_LEG, REAL_LOWER_LEG, alpha)
   if (toe) {
     const modelToe = mapFromAnchor(toe, hip, modelHip, center.width)
+    const upperInverse = upper.quaternion.clone().invert()
     const lowerInverse = lower.quaternion.clone().invert()
+    // modelToe/modelAnkle 在 human 局部空间，脚掌是 lower 的子节点，
+    // 因此要按父链逆序转换到 foot 的父节点空间。
     const footDirection = vectorToObject({ x: modelToe.x - modelAnkle.x, y: modelToe.y - modelAnkle.y, z: modelToe.z - modelAnkle.z })
-      .applyQuaternion(upper.quaternion).applyQuaternion(lowerInverse)
+      .applyQuaternion(upperInverse).applyQuaternion(lowerInverse)
     smoothGroupDirection(foot, footDirection, alpha)
   }
 }
