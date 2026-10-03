@@ -17,6 +17,7 @@ const videoRef = ref(null)
 const previewVideoRef = ref(null)
 const skeletonCanvasRef = ref(null)
 const previewSkeletonCanvasRef = ref(null)
+const previewPanelRef = ref(null)
 const cameraState = ref('idle')
 const cameraError = ref('')
 const poseState = ref('idle')
@@ -25,6 +26,7 @@ const speechTranscript = ref('')
 const motionEventText = ref('')
 const speaking = ref(false)
 const previewOpen = ref(false)
+const previewPosition = ref({ left: 18, top: null })
 
 const speechStateText = computed(() => ({
   idle: '未开启',
@@ -33,6 +35,13 @@ const speechStateText = computed(() => ({
   unavailable: '浏览器不支持',
   error: '转写异常'
 }[speechState.value] || '准备中'))
+
+const previewStyle = computed(() => ({
+  left: `${previewPosition.value.left}px`,
+  ...(previewPosition.value.top === null
+    ? { bottom: '18px' }
+    : { top: `${previewPosition.value.top}px` })
+}))
 
 let stream = null
 let pose = null
@@ -43,6 +52,7 @@ let speechRecognition = null
 let lastMotionEventAt = 0
 let cameraRequestId = 0
 let latestPose = []
+let dragState = null
 // 姿态推理是最耗时的一步；把推理频率固定在约 20 FPS，交给数字人渲染器
 // 在 60 FPS 画面中做短时插值，避免“追帧”造成卡顿和输入延迟。
 const POSE_FRAME_INTERVAL = 50
@@ -141,6 +151,33 @@ async function togglePreview() {
     await previewVideoRef.value.play().catch(() => {})
   }
   refreshSkeleton(latestPose)
+}
+
+function stopPreviewDrag() {
+  if (!dragState) return
+  window.removeEventListener('pointermove', movePreview)
+  window.removeEventListener('pointerup', stopPreviewDrag)
+  dragState = null
+}
+
+function movePreview(event) {
+  if (!dragState || !previewPanelRef.value) return
+  const panel = previewPanelRef.value
+  const maxLeft = Math.max(8, window.innerWidth - panel.offsetWidth - 8)
+  const maxTop = Math.max(8, window.innerHeight - panel.offsetHeight - 8)
+  previewPosition.value = {
+    left: Math.min(maxLeft, Math.max(8, dragState.left + event.clientX - dragState.x)),
+    top: Math.min(maxTop, Math.max(8, dragState.top + event.clientY - dragState.y))
+  }
+}
+
+function startPreviewDrag(event) {
+  if (event.button !== 0 || event.target?.closest?.('button') || !previewPanelRef.value) return
+  const rect = previewPanelRef.value.getBoundingClientRect()
+  previewPosition.value = { left: rect.left, top: rect.top }
+  dragState = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top }
+  window.addEventListener('pointermove', movePreview)
+  window.addEventListener('pointerup', stopPreviewDrag, { once: true })
 }
 
 function loadScript(src) {
@@ -367,7 +404,10 @@ watch(() => props.enabled, enabled => {
   else stopCamera()
 }, { immediate: true })
 
-onBeforeUnmount(stopCamera)
+onBeforeUnmount(() => {
+  stopPreviewDrag()
+  stopCamera()
+})
 </script>
 
 <template>
@@ -407,10 +447,10 @@ onBeforeUnmount(stopCamera)
       </div>
     </div>
     <Teleport to="body">
-      <div v-if="previewOpen" class="teacher-preview-modal" role="dialog" aria-modal="true" aria-label="老师摄像头放大预览">
+      <div v-if="previewOpen" class="teacher-preview-modal" :style="previewStyle" role="dialog" aria-modal="false" aria-label="老师摄像头放大预览">
         <div class="teacher-preview-backdrop" @click="togglePreview"></div>
-        <div class="teacher-preview-panel">
-          <div class="teacher-preview-heading">
+        <div ref="previewPanelRef" class="teacher-preview-panel">
+          <div class="teacher-preview-heading" @pointerdown="startPreviewDrag">
             <div><span class="eyebrow">TEACHER CAMERA</span><strong>老师动作骨架预览</strong></div>
             <button type="button" class="teacher-preview-close" aria-label="关闭预览" @click="togglePreview">×</button>
           </div>
@@ -419,7 +459,7 @@ onBeforeUnmount(stopCamera)
             <canvas ref="previewSkeletonCanvasRef" class="teacher-skeleton-canvas" aria-hidden="true"></canvas>
             <span class="teacher-preview-badge"><i></i> 本地处理 · 不上传视频</span>
           </div>
-          <div class="teacher-preview-help">青色骨架表示已识别的 33 个关键点；请保持头、肩、髋、膝和踝在画面内。</div>
+          <div class="teacher-preview-help">青色骨架表示已识别的 33 个关键点；拖动标题栏移动，拖动右下角调整大小。</div>
         </div>
       </div>
     </Teleport>
