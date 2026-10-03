@@ -35,6 +35,8 @@ let poseLostFrames = 0
 const baseJointRotations = new Map()
 let baseHumanX = 0
 let baseHumanZ = 0
+// 胸前手势的权重单独做时间平滑，避免腕部置信度在胸口遮挡时让前臂来回弹动。
+const chestGestureBlend = { left: 0, right: 0 }
 
 function material(color, roughness = .62, metalness = .04) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness })
@@ -281,9 +283,92 @@ function poseCenter(pose = smoothedPose) {
     shoulderRight,
     hipLeft,
     hipRight,
-    shoulder: { x: (shoulderLeft.x + shoulderRight.x) / 2, y: (shoulderLeft.y + shoulderRight.y) / 2 },
-    hip: { x: (hipLeft.x + hipRight.x) / 2, y: (hipLeft.y + hipRight.y) / 2 },
+    shoulder: {
+      x: (shoulderLeft.x + shoulderRight.x) / 2,
+      y: (shoulderLeft.y + shoulderRight.y) / 2,
+      z: (shoulderLeft.z + shoulderRight.z) / 2
+    },
+    hip: {
+      x: (hipLeft.x + hipRight.x) / 2,
+      y: (hipLeft.y + hipRight.y) / 2,
+      z: (hipLeft.z + hipRight.z) / 2
+    },
     shoulderWidth: Math.max(Math.hypot(shoulderRight.x - shoulderLeft.x, shoulderRight.y - shoulderLeft.y), .08)
+  }
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function angleDelta(current, rest) {
+  let delta = current - rest
+  while (delta > Math.PI) delta -= Math.PI * 2
+  while (delta < -Math.PI) delta += Math.PI * 2
+  return delta
+}
+
+/**
+ * 判断单侧手臂是否正在胸前收拢。
+ *
+ * MediaPipe 的腕部在抱胸、交叉或被另一只手遮挡时容易降置信度，
+ * 因此腕部不可见时使用肘部作为保守目标，并降低最终权重。z 轴只
+ * 作为“手臂向镜头前方伸出”的补充信号，不会单独触发胸前姿态。
+ */
+function chestGestureFor(side, center, pose = smoothedPose) {
+  const isLeft = side === 'left'
+  const shoulderIndex = isLeft ? 11 : 12
+  const elbowIndex = isLeft ? 13 : 14
+  const wristIndex = isLeft ? 15 : 16
+  const shoulder = posePoint(shoulderIndex, pose)
+  const elbow = posePoint(elbowIndex, pose)
+  const wrist = posePoint(wristIndex, pose)
+  if (!shoulder || !elbow) {
+    chestGestureBlend[side] *= .82
+    return { blend: chestGestureBlend[side], forward: 0, cross: 0, relative: 0, valid: false }
+  }
+
+  const width = center.shoulderWidth
+  // 肩中点向下约 0.58 个肩宽是一个对身高变化更稳定的胸口目标。
+  const chest = {
+    x: center.shoulder.x,
+    y: center.shoulder.y + width * .58,
+    z: center.shoulder.z
+  }
+  // 腕部被另一只手挡住时，沿肘部到胸口的方向估算一个临时腕点，
+  // 保证前臂仍会收向胸前，而不是因为一个低置信度点瞬间回到下垂姿态。
+  const target = wrist || {
+    x: elbow.x + (chest.x - elbow.x) * .62,
+    y: elbow.y + (chest.y - elbow.y) * .62,
+    z: elbow.z + (chest.z - elbow.z) * .62 - .018
+  }
+  const radial = Math.hypot((target.x - chest.x) / width, (target.y - chest.y) / width)
+  const proximity = 1 - clamp((radial - .2) / .86, 0, 1)
+  const vertical = 1 - clamp((Math.abs(target.y - chest.y) / width - .9) / .9, 0, 1)
+  const elbowRadial = Math.hypot((elbow.x - chest.x) / width, (elbow.y - chest.y) / width)
+  const elbowProximity = 1 - clamp((elbowRadial - .42) / .9, 0, 1)
+  // MediaPipe z 越小通常代表越靠近摄像头，阈值取宽松值以兼容不同镜头。
+  const depthForward = clamp((center.shoulder.z - target.z - .012) / .16, 0, 1)
+  const occlusionPenalty = wrist ? 1 : .72
+  // 腕部可见时以腕部为主，只有在腕部遮挡时才让肘部接近胸口参与
+  // 判定；这样双臂自然下垂不会因为肘部刚好位于胸口高度而误触发。
+  const elbowContribution = wrist ? elbowProximity * proximity * .12 : elbowProximity * .24
+  const targetBlend = clamp((proximity * .62 + elbowContribution + vertical * .12 + proximity * depthForward * .06) * occlusionPenalty, 0, 1)
+  const previous = chestGestureBlend[side]
+  const blend = previous + (targetBlend - previous) * (targetBlend > previous ? .25 : .14)
+  chestGestureBlend[side] = blend
+
+  const upperAngle = Math.atan2(elbow.y - shoulder.y, elbow.x - shoulder.x)
+  const chestAngle = Math.atan2(chest.y - elbow.y, chest.x - elbow.x)
+  const handOffset = clamp((target.x - chest.x) / width, -1, 1)
+  return {
+    blend,
+    // 即使 z 信号不稳定，胸前状态也会给一点前伸，让平面骨架不会像贴
+    // 在身体上的“纸片手臂”；深度较明确时再额外加强前伸幅度。
+    forward: clamp(blend * (.34 + depthForward * .66), 0, 1),
+    cross: handOffset,
+    relative: angleDelta(chestAngle, upperAngle),
+    valid: true
   }
 }
 
@@ -317,6 +402,21 @@ function applyRelativePoseLimb(object, relativeAngle, alpha) {
   const key = object === leftLowerArm ? 'leftLowerArm' : 'rightLowerArm'
   const base = baseRotation(key)
   dampRotation(object, { x: base.x, y: base.y, z: base.z + angleDelta(relativeAngle, base.z) }, alpha)
+}
+
+function applyChestPoseLimb(object, relativeAngle, gesture, alpha) {
+  if (!object) return
+  const key = object === leftLowerArm ? 'leftLowerArm' : 'rightLowerArm'
+  const base = baseRotation(key)
+  // 局部 -Y 肢体绕 X 轴负向旋转会朝摄像头前方伸出；Y 轴的小偏移
+  // 保留左右交叉信息，避免两只手在胸前完全重叠成一条线。
+  const forward = gesture.forward
+  const cross = gesture.cross * gesture.blend
+  dampRotation(object, {
+    x: base.x - forward * .48,
+    y: base.y + cross * .16 + forward * .06,
+    z: base.z + angleDelta(relativeAngle, base.z)
+  }, alpha)
 }
 
 /**
@@ -413,6 +513,8 @@ function applyMotion(elapsed, delta = 1 / 60) {
       const rightUpperAngle = getPoseAngle(12, 14, -Math.PI / 2, pose)
       const leftLowerAngle = getRelativeLimbRotation(13, 15, 11, 13, 0, pose)
       const rightLowerAngle = getRelativeLimbRotation(14, 16, 12, 14, 0, pose)
+      const leftChest = chestGestureFor('left', center, pose)
+      const rightChest = chestGestureFor('right', center, pose)
       const leftLegAngle = getPoseAngle(23, 25, -Math.PI / 2, pose)
       const rightLegAngle = getPoseAngle(24, 26, -Math.PI / 2, pose)
 
@@ -420,8 +522,14 @@ function applyMotion(elapsed, delta = 1 / 60) {
       // 的骨段方向转换为 Three.js 的局部 Z 旋转；前臂使用相对父骨段角度。
       applyPoseLimb(leftUpperArm, leftUpperAngle, alpha)
       applyPoseLimb(rightUpperArm, rightUpperAngle, alpha)
-      applyRelativePoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftLowerAngle, -1.7, 1.7), alpha)
-      applyRelativePoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightLowerAngle, -1.7, 1.7), alpha)
+      // 普通抬臂仍使用腕肘的屏幕平面角度；胸前状态会把前臂目标
+      // 平滑地拉向胸口，并通过 X/Y 轴补偿 MediaPipe 的前后深度。
+      const leftChestAngle = THREE.MathUtils.lerp(leftLowerAngle, leftChest.relative, leftChest.blend)
+      const rightChestAngle = THREE.MathUtils.lerp(rightLowerAngle, rightChest.relative, rightChest.blend)
+      if (leftChest.blend > .02) applyChestPoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftChestAngle, -1.7, 1.7), leftChest, alpha)
+      else applyRelativePoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftLowerAngle, -1.7, 1.7), alpha)
+      if (rightChest.blend > .02) applyChestPoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightChestAngle, -1.7, 1.7), rightChest, alpha)
+      else applyRelativePoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightLowerAngle, -1.7, 1.7), alpha)
       applyPoseLimb(leftLeg, leftLegAngle, alpha)
       applyPoseLimb(rightLeg, rightLegAngle, alpha)
 
