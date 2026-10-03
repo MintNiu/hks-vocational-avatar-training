@@ -30,6 +30,10 @@ let rightUpperArm
 let rightLowerArm
 let leftLeg
 let rightLeg
+let leftLowerLeg
+let rightLowerLeg
+let leftFoot
+let rightFoot
 let smoothedPose = []
 let poseLostFrames = 0
 const baseJointRotations = new Map()
@@ -37,6 +41,12 @@ let baseHumanX = 0
 let baseHumanZ = 0
 // 胸前手势的权重单独做时间平滑，避免腕部置信度在胸口遮挡时让前臂来回弹动。
 const chestGestureBlend = { left: 0, right: 0 }
+// 腿部采用“髋-膝-踝-脚尖”四点链路。即使脚踝或脚尖短时被遮挡，
+// 也保留上一帧的目标角度，避免数字人腿脚瞬间回到站立姿态。
+const legPoseState = {
+  left: { upper: -Math.PI / 2, lower: 0, foot: 0, upperDepth: 0, lowerDepth: 0, footDepth: 0 },
+  right: { upper: -Math.PI / 2, lower: 0, foot: 0, upperDepth: 0, lowerDepth: 0, footDepth: 0 }
+}
 
 function material(color, roughness = .62, metalness = .04) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness })
@@ -174,15 +184,30 @@ function addBody() {
   belt.position.set(0, .42, .02)
   human.add(belt)
   human.add(detailMesh(new THREE.BoxGeometry(.11, .11, .05), trimMaterial, [0, .42, .31]))
-  leftLeg = limb(.7, .18, 0x19345f)
-  rightLeg = limb(.7, .18, 0x19345f)
+  // 腿部拆成大腿、小腿和脚掌三段，才能把抬腿、屈膝和脚尖方向
+  // 分别映射出来；原先一根长圆柱会把所有动作压成同一个髋部旋转。
+  leftLeg = limb(.44, .18, 0x19345f)
+  rightLeg = limb(.44, .18, 0x19345f)
+  leftLowerLeg = limb(.47, .145, 0x244d78)
+  rightLowerLeg = limb(.47, .145, 0x244d78)
+  leftFoot = new THREE.Group()
+  rightFoot = new THREE.Group()
   leftLeg.position.set(-.29, .05, 0)
   rightLeg.position.set(.29, .05, 0)
+  leftLowerLeg.position.y = -.44
+  rightLowerLeg.position.y = -.44
+  leftFoot.position.y = -.47
+  rightFoot.position.y = -.47
+  leftLeg.add(leftLowerLeg)
+  rightLeg.add(rightLowerLeg)
+  leftLowerLeg.add(leftFoot)
+  rightLowerLeg.add(rightFoot)
   leftLeg.rotation.z = -.04
   rightLeg.rotation.z = .04
   const shoeMaterial = material(0x111d35, .34, .22)
-  leftLeg.add(detailMesh(new THREE.SphereGeometry(.2, 20, 12), shoeMaterial, [0, -.74, .11], [1.15, .48, 1.65]))
-  rightLeg.add(detailMesh(new THREE.SphereGeometry(.2, 20, 12), shoeMaterial, [0, -.74, .11], [1.15, .48, 1.65]))
+  // 鞋面放在脚踝节点下方，脚掌组的旋转会同时改变鞋尖的朝向。
+  leftFoot.add(detailMesh(new THREE.SphereGeometry(.2, 20, 12), shoeMaterial, [0, -.1, .11], [1.15, .48, 1.65]))
+  rightFoot.add(detailMesh(new THREE.SphereGeometry(.2, 20, 12), shoeMaterial, [0, -.1, .11], [1.15, .48, 1.65]))
   human.add(leftLeg, rightLeg)
 }
 
@@ -196,7 +221,11 @@ function captureBaseJointRotations() {
     ['rightUpperArm', rightUpperArm],
     ['rightLowerArm', rightLowerArm],
     ['leftLeg', leftLeg],
-    ['rightLeg', rightLeg]
+    ['rightLeg', rightLeg],
+    ['leftLowerLeg', leftLowerLeg],
+    ['rightLowerLeg', rightLowerLeg],
+    ['leftFoot', leftFoot],
+    ['rightFoot', rightFoot]
   ].forEach(([name, object]) => {
     if (object) baseJointRotations.set(name, object.rotation.clone())
   })
@@ -244,9 +273,9 @@ function smoothTeacherPose() {
   return smoothedPose
 }
 
-function posePoint(index, pose = smoothedPose) {
+function posePoint(index, pose = smoothedPose, minVisibility = .38) {
   const item = pose?.[index]
-  if (!item || (item.visibility ?? 1) < .38) return null
+  if (!item || (item.visibility ?? 1) < minVisibility) return null
   // 使用与 VRM 相同的面向用户镜像坐标，保证两个真人数字人左右动作一致。
   return { x: 1 - item.x, y: 1 - item.y, z: Number(item.z) || 0 }
 }
@@ -381,7 +410,11 @@ function restoreBasePose(alpha) {
       rightUpperArm,
       rightLowerArm,
       leftLeg,
-      rightLeg
+      rightLeg,
+      leftLowerLeg,
+      rightLowerLeg,
+      leftFoot,
+      rightFoot
     }[name]
     dampRotation(object, rotation, alpha)
   })
@@ -396,6 +429,123 @@ function applyPoseLimb(object, worldAngle, alpha, localOffset = Math.PI / 2) {
   const neutralWorldAngle = -Math.PI / 2 + base.z
   const delta = angleDelta(worldAngle, neutralWorldAngle)
   dampRotation(object, { x: base.x, y: base.y, z: base.z + delta }, alpha)
+}
+
+function legObjectKey(side, part) {
+  return `${side}${part[0].toUpperCase()}${part.slice(1)}`
+}
+
+function smoothAngleTarget(state, key, target, amount = .24) {
+  if (!Number.isFinite(target)) return state[key]
+  const current = state[key]
+  state[key] = current + angleDelta(target, current) * amount
+  return state[key]
+}
+
+function applyLegSegment(object, side, part, worldAngle, depthDelta, alpha, limit = 1.2) {
+  if (!object || !Number.isFinite(worldAngle)) return
+  const state = legPoseState[side]
+  const key = legObjectKey(side, part)
+  const base = baseRotation(key)
+  const target = smoothAngleTarget(state, part === 'leg' ? 'upper' : part, worldAngle)
+  const neutralWorldAngle = -Math.PI / 2 + base.z
+  const zRotation = base.z + clamp(angleDelta(target, neutralWorldAngle), -limit, limit)
+  // MediaPipe z 的变化只影响腿段朝镜头的前后倾斜，不参与人体整体平移；
+  // 这样迈步和抬腿有纵深感，同时不会把站立中的数字人推离卡片中心。
+  const depth = clamp(Number(depthDelta) || 0, -1, 1)
+  dampRotation(object, {
+    x: base.x - depth * .34,
+    y: base.y + depth * .12,
+    z: zRotation
+  }, alpha)
+}
+
+function applyRelativeLegSegment(object, side, part, relativeAngle, depthDelta, alpha, limit = 1.45) {
+  if (!object || !Number.isFinite(relativeAngle)) return
+  const state = legPoseState[side]
+  const key = legObjectKey(side, part)
+  const base = baseRotation(key)
+  const target = smoothAngleTarget(state, part === 'lowerLeg' ? 'lower' : part, relativeAngle)
+  const depth = clamp(Number(depthDelta) || 0, -1, 1)
+  dampRotation(object, {
+    x: base.x - depth * .42,
+    y: base.y + depth * .15,
+    z: base.z + clamp(target, -limit, limit)
+  }, alpha)
+}
+
+function applyFootSegment(object, side, worldAngle, lowerWorldAngle, depthDelta, alpha) {
+  if (!object || !Number.isFinite(worldAngle) || !Number.isFinite(lowerWorldAngle)) return
+  const state = legPoseState[side]
+  const base = baseRotation(legObjectKey(side, 'foot'))
+  const localAngle = angleDelta(worldAngle, lowerWorldAngle)
+  const target = smoothAngleTarget(state, 'foot', localAngle, .2)
+  const depth = clamp(Number(depthDelta) || 0, -1, 1)
+  // 脚尖缺失时调用方会传入小腿方向，脚掌保持顺着小腿的自然朝向。
+  dampRotation(object, {
+    x: base.x - depth * .28,
+    y: base.y + depth * .28,
+    z: base.z + clamp(target, -.9, .9)
+  }, alpha)
+}
+
+function legChain(side, pose = smoothedPose) {
+  const isLeft = side === 'left'
+  const hip = posePoint(isLeft ? 23 : 24, pose, .3)
+  const knee = posePoint(isLeft ? 25 : 26, pose, .28)
+  // 脚踝和脚尖边缘容易被画面裁切，使用较低阈值配合前面的时间平滑，
+  // 让短时遮挡不会让腿脚突然回到默认姿态。
+  const ankle = posePoint(isLeft ? 27 : 28, pose, .24)
+  const toe = posePoint(isLeft ? 31 : 32, pose, .2)
+  const state = legPoseState[side]
+  if (!hip || !knee) return { state, valid: false }
+  const width = Math.max(poseCenter(pose)?.shoulderWidth || .2, .12)
+  const upperWorld = Math.atan2(knee.y - hip.y, knee.x - hip.x)
+  const upperDepth = clamp((knee.z - hip.z) / width, -1, 1)
+  if (!ankle) {
+    // 髋膝仍然可靠时更新大腿，膝踝和脚尖沿用上一帧，优先保持腿型连续。
+    return { state, valid: true, upperWorld, upperDepth, lowerWorld: null, lowerDepth: null, footWorld: null, footDepth: null }
+  }
+  const lowerWorld = Math.atan2(ankle.y - knee.y, ankle.x - knee.x)
+  const lowerDepth = clamp((ankle.z - knee.z) / width, -1, 1)
+  const footPoint = toe || {
+    x: ankle.x + (ankle.x - knee.x) * .32,
+    y: ankle.y + (ankle.y - knee.y) * .32,
+    z: ankle.z + (ankle.z - knee.z) * .32
+  }
+  const footWorld = Math.atan2(footPoint.y - ankle.y, footPoint.x - ankle.x)
+  const footDepth = clamp((footPoint.z - ankle.z) / width, -1, 1)
+  return { state, valid: true, upperWorld, upperDepth, lowerWorld, lowerDepth, footWorld, footDepth }
+}
+
+function applyLegChain(side, chain, alpha) {
+  const isLeft = side === 'left'
+  const upper = isLeft ? leftLeg : rightLeg
+  const lower = isLeft ? leftLowerLeg : rightLowerLeg
+  const foot = isLeft ? leftFoot : rightFoot
+  const state = legPoseState[side]
+  if (!chain.valid) {
+    // 核心腿点都不可见时，直接使用上一帧平滑目标；恢复后再缓慢追踪新目标。
+    const upperBase = baseRotation(legObjectKey(side, 'leg'))
+    const lowerBase = baseRotation(legObjectKey(side, 'lowerLeg'))
+    const footBase = baseRotation(legObjectKey(side, 'foot'))
+    dampRotation(upper, { x: upperBase.x, y: upperBase.y, z: upperBase.z + clamp(angleDelta(state.upper, -Math.PI / 2 + upperBase.z), -1.2, 1.2) }, alpha)
+    dampRotation(lower, { x: lowerBase.x, y: lowerBase.y, z: lowerBase.z + clamp(state.lower, -1.45, 1.45) }, alpha)
+    dampRotation(foot, { x: footBase.x, y: footBase.y, z: footBase.z + clamp(state.foot, -.9, .9) }, alpha)
+    return
+  }
+  applyLegSegment(upper, side, 'leg', chain.upperWorld, chain.upperDepth, alpha)
+  if (chain.lowerWorld !== null) {
+    const lowerRelative = angleDelta(chain.lowerWorld, chain.upperWorld)
+    applyRelativeLegSegment(lower, side, 'lowerLeg', lowerRelative, chain.lowerDepth, alpha)
+    applyFootSegment(foot, side, chain.footWorld, chain.lowerWorld, chain.footDepth, alpha)
+  } else {
+    // 脚踝暂时遮挡：保持小腿/脚掌上一帧的弯曲和脚尖方向，避免弹回直腿。
+    const lowerBase = baseRotation(legObjectKey(side, 'lowerLeg'))
+    const footBase = baseRotation(legObjectKey(side, 'foot'))
+    dampRotation(lower, { x: lowerBase.x, y: lowerBase.y, z: lowerBase.z + clamp(state.lower, -1.45, 1.45) }, alpha)
+    dampRotation(foot, { x: footBase.x, y: footBase.y, z: footBase.z + clamp(state.foot, -.9, .9) }, alpha)
+  }
 }
 
 function applyRelativePoseLimb(object, relativeAngle, alpha) {
@@ -516,8 +666,8 @@ function applyMotion(elapsed, delta = 1 / 60) {
       const rightLowerAngle = getRelativeLimbRotation(14, 16, 12, 14, 0, pose)
       const leftChest = chestGestureFor('left', center, pose)
       const rightChest = chestGestureFor('right', center, pose)
-      const leftLegAngle = getPoseAngle(23, 25, -Math.PI / 2, pose)
-      const rightLegAngle = getPoseAngle(24, 26, -Math.PI / 2, pose)
+      const leftLegChain = legChain('left', pose)
+      const rightLegChain = legChain('right', pose)
 
       // 圆柱肢体默认沿局部 -Y 方向，worldAngle + PI/2 将 MediaPipe
       // 的骨段方向转换为 Three.js 的局部 Z 旋转；前臂使用相对父骨段角度。
@@ -531,8 +681,10 @@ function applyMotion(elapsed, delta = 1 / 60) {
       else applyRelativePoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftLowerAngle, -1.7, 1.7), alpha)
       if (rightChest.blend > .02) applyChestPoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightChestAngle, -1.7, 1.7), rightChest, alpha)
       else applyRelativePoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightLowerAngle, -1.7, 1.7), alpha)
-      applyPoseLimb(leftLeg, leftLegAngle, alpha)
-      applyPoseLimb(rightLeg, rightLegAngle, alpha)
+      // 腿脚按髋-膝-踝-脚尖链路分段求解：大腿负责抬腿，小腿负责屈膝，
+      // 脚掌负责脚尖方向，并把相邻关节的 z 差映射为前后倾斜。
+      applyLegChain('left', leftLegChain, alpha)
+      applyLegChain('right', rightLegChain, alpha)
 
       const yaw = THREE.MathUtils.clamp((nose.x - center.shoulder.x) / center.shoulderWidth * .52, -.55, .55)
       const pitch = THREE.MathUtils.clamp((nose.y - center.shoulder.y) / center.shoulderWidth * .34, -.38, .38)
@@ -549,7 +701,9 @@ function applyMotion(elapsed, delta = 1 / 60) {
 
       // 用髋部中心提供轻微横向反馈，限幅保证数字人始终留在卡片内。
       const targetX = baseHumanX + THREE.MathUtils.clamp((center.hip.x - .5) * .34, -.16, .16)
-      const targetZ = baseHumanZ + THREE.MathUtils.clamp(-(center.hipLeft.z + center.hipRight.z) * .08, -.06, .06)
+      // 只使用肩髋相对深度做极小的纵深反馈，避免 MediaPipe 的绝对 z
+      // 偏移让站立中的数字人整体漂移；腿段自身仍会保留前后动作。
+      const targetZ = baseHumanZ + THREE.MathUtils.clamp((center.shoulder.z - center.hip.z) * .08, -.035, .035)
       human.position.x = THREE.MathUtils.lerp(human.position.x, targetX, alpha)
       human.position.z = THREE.MathUtils.lerp(human.position.z, targetZ, alpha)
     }
