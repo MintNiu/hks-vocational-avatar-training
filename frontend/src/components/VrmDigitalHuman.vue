@@ -7,6 +7,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const props = defineProps({
   mode: { type: String, default: '2D' },
   speaking: { type: Boolean, default: false },
+  status: { type: String, default: 'idle' },
   pose: { type: Array, default: () => [] },
   motionActive: { type: Boolean, default: false },
   mouthLevel: { type: Number, default: 0 }
@@ -189,6 +190,7 @@ function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35, alp
 function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   if (!props.motionActive || pose.length < 29 || !vrm) {
+    if (props.motionActive && vrm) restoreBonePose(delta)
     if (vrm) {
       vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, alpha)
       vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, baseSceneZ, alpha)
@@ -269,49 +271,61 @@ function positiveWave(value) {
 // 待机时呼吸、重心、视线和手腕都有异步微动，播报时再加入分段抬手/点头，
 // 让模型脱离 VRM 默认 T-Pose，同时保留老师介入后的平滑归位。
 function applyAiMotion(elapsed, delta = 1 / 60) {
-  if (props.motionActive || !vrm) return
+  // 姿态连续有效时由老师通道独占骨骼；姿态丢失后允许 AI 待机接管，
+  // 避免老师离开镜头时 VRM 停在最后一帧动作上。
+  const requiredPosePoints = [0, 11, 12, 23, 24]
+  const hasTeacherPose = props.motionActive
+    && smoothedPose.length >= 29
+    && requiredPosePoints.every(index => (smoothedPose[index]?.visibility ?? 0) >= .38)
+  if (hasTeacherPose || !vrm) return
   const alpha = 1 - Math.exp(-9 * Math.max(delta, 0.001))
+  const phase = props.speaking || props.status === 'speaking' ? 'speaking' : props.status
+  const listening = phase === 'listening'
+  const thinking = phase === 'thinking' || phase === 'preparing' || phase === 'responding'
+  const waitingPlay = phase === 'waitingPlay'
+  const error = phase === 'error'
   const breath = Math.sin(elapsed * 1.15)
   const sway = Math.sin(elapsed * .52)
   const leftArmSway = Math.sin(elapsed * .78 + .55)
   const rightArmSway = Math.sin(elapsed * .78 - .35)
-  const talking = props.speaking ? 1 : .18
+  const talking = phase === 'speaking' ? 1 : thinking ? .68 : listening ? .35 : .18
   // 播报时两侧轮流承担手势，形成“解释/回应”的节奏；未播报时只保留很小
   // 的手臂回弹，避免模型像木偶一样左右同步摆动。
-  const rightGesture = props.speaking ? positiveWave(elapsed * 1.08 + .45) : 0
-  const leftGesture = props.speaking ? positiveWave(elapsed * 1.08 + 2.55) : 0
-  const nod = Math.sin(elapsed * (props.speaking ? 2.45 : .72)) * (.026 + .012 * talking)
+  const rightGesture = phase === 'speaking' ? positiveWave(elapsed * 1.08 + .45) : 0
+  const leftGesture = phase === 'speaking' ? positiveWave(elapsed * 1.08 + 2.55) : 0
+  const thinkingPulse = thinking ? positiveWave(elapsed * 1.32 + .8) : 0
+  const nod = Math.sin(elapsed * (phase === 'speaking' ? 2.45 : listening ? .95 : .72)) * (.026 + .012 * talking)
 
   idleBoneTarget('hips', { x: breath * .008, z: sway * .018 }, alpha)
   idleBoneTarget('spine', { x: breath * .018, z: sway * .018 }, alpha)
   idleBoneTarget('chest', { x: breath * .026, y: sway * .012, z: sway * .028 }, alpha)
   idleBoneTarget('neck', { x: nod * .35, y: Math.sin(elapsed * .39 + 1) * .018, z: Math.sin(elapsed * .55) * .014 }, alpha)
   idleBoneTarget('head', {
-    x: nod + Math.sin(elapsed * .47) * .028,
-    y: Math.sin(elapsed * .33 + .8) * .075 + (rightGesture - leftGesture) * .025,
+    x: nod + Math.sin(elapsed * .47) * .028 - thinkingPulse * .035,
+    y: Math.sin(elapsed * .33 + .8) * .075 + (rightGesture - leftGesture) * .025 + (listening ? .045 : 0),
     z: Math.sin(elapsed * .58 + .5) * .022
   }, alpha)
 
   // VRM 默认手臂是水平 T-Pose：左臂向下为正 Z，右臂向下为负 Z。
   // 约 50° 的基础下垂加轻微不对称摆动，落在自然站姿而不是 T-Pose。
   idleBoneTarget('leftUpperArm', {
-    x: .045 + leftGesture * -.14,
-    z: .86 + leftArmSway * .045 - leftGesture * .36
+    x: .045 + leftGesture * -.14 + thinkingPulse * .08,
+    z: .86 + leftArmSway * .045 - leftGesture * .36 + (listening ? .06 : 0)
   }, alpha)
   idleBoneTarget('leftLowerArm', {
-    x: -.03 + leftGesture * .08,
-    z: .28 - leftArmSway * .055 - leftGesture * .2
+    x: -.03 + leftGesture * .08 + thinkingPulse * .12,
+    z: .28 - leftArmSway * .055 - leftGesture * .2 + thinkingPulse * .08
   }, alpha)
   idleBoneTarget('rightUpperArm', {
-    x: -.06 + rightGesture * .13,
-    z: -.9 + rightArmSway * .05 + rightGesture * .42
+    x: -.06 + rightGesture * .13 + thinkingPulse * -.05,
+    z: -.9 + rightArmSway * .05 + rightGesture * .42 + (listening ? -.05 : 0)
   }, alpha)
   idleBoneTarget('rightLowerArm', {
-    x: .035 - rightGesture * .07,
-    z: -.31 - rightArmSway * .06 - rightGesture * .22
+    x: .035 - rightGesture * .07 + thinkingPulse * .07,
+    z: -.31 - rightArmSway * .06 - rightGesture * .22 + thinkingPulse * -.05
   }, alpha)
-  idleBoneTarget('leftHand', { y: Math.sin(elapsed * 1.1 + .4) * .06, z: leftGesture * -.16 }, alpha)
-  idleBoneTarget('rightHand', { y: Math.sin(elapsed * 1.1 + 2.1) * .06, z: rightGesture * .16 }, alpha)
+  idleBoneTarget('leftHand', { y: Math.sin(elapsed * 1.1 + .4) * .06, z: leftGesture * -.16 + thinkingPulse * -.08 }, alpha)
+  idleBoneTarget('rightHand', { y: Math.sin(elapsed * 1.1 + 2.1) * .06, z: rightGesture * .16 + thinkingPulse * .08 }, alpha)
 
   const footShift = sway * .012
   idleBoneTarget('leftUpperLeg', { z: footShift, x: Math.max(0, -sway) * .012 }, alpha)
@@ -324,6 +338,13 @@ function applyAiMotion(elapsed, delta = 1 / 60) {
   const targetZ = baseSceneZ + Math.sin(elapsed * .42 + 1.1) * .006
   vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, targetX, positionAlpha)
   vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, targetZ, positionAlpha)
+
+  // 等待播放或错误状态保持可见但收敛的安静姿态，避免“准备中”仍大幅挥手。
+  if (waitingPlay || error) {
+    idleBoneTarget('head', { x: error ? -.035 : .012, y: error ? -.045 : 0, z: 0 }, alpha)
+    idleBoneTarget('leftUpperArm', { x: 0, z: .72 }, alpha)
+    idleBoneTarget('rightUpperArm', { x: 0, z: -.72 }, alpha)
+  }
 }
 
 function animate() {

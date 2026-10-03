@@ -319,6 +319,7 @@ onBeforeUnmount(stopCamera)
       v-else-if="mode === '3D'"
       :mode="mode"
       :speaking="speaking"
+      :status="status"
       :mouth-level="mouthLevel"
       :pose="pose"
       :motion-active="motionActive"
@@ -327,6 +328,7 @@ onBeforeUnmount(stopCamera)
     <RealDigitalHuman
       v-else-if="mode === 'REAL'"
       :speaking="speaking"
+      :status="status"
       :mouth-level="mouthLevel"
       :pose="pose"
       :motion-active="motionActive"

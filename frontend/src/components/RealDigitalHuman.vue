@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps({
   speaking: { type: Boolean, default: false },
+  status: { type: String, default: 'idle' },
   pose: { type: Array, default: () => [] },
   motionActive: { type: Boolean, default: false },
   mouthLevel: { type: Number, default: 0 }
@@ -346,8 +347,13 @@ function applyBaseAiPose(elapsed, alpha) {
   const breath = Math.sin(elapsed * .82 + .35)
   const weight = Math.sin(elapsed * .43 - .7)
   const sway = Math.sin(elapsed * .27 + 1.15)
-  const speakingLevel = props.speaking ? 1 : .26
-  const cycle = (elapsed * (props.speaking ? .38 : .16)) % 1
+  const phase = props.speaking || props.status === 'speaking' ? 'speaking' : props.status
+  const listening = phase === 'listening'
+  const thinking = phase === 'thinking' || phase === 'preparing' || phase === 'responding'
+  const waitingPlay = phase === 'waitingPlay'
+  const error = phase === 'error'
+  const speakingLevel = phase === 'speaking' ? 1 : thinking ? .68 : listening ? .35 : .26
+  const cycle = (elapsed * (phase === 'speaking' ? .38 : .16)) % 1
   const open = intervalPulse(cycle, .06, .23)
   const explain = intervalPulse(cycle, .31, .49)
   const welcome = intervalPulse(cycle, .58, .76)
@@ -356,10 +362,11 @@ function applyBaseAiPose(elapsed, alpha) {
   // The neutral silhouette is relaxed: elbows stay slightly bent and the
   // shoulders are not locked to the same angle.  Speaking adds three small,
   // asymmetric gestures with a long return to neutral.
-  const leftShoulder = -.035 + breath * .018 + open * -.18 + welcome * .13
-  const rightShoulder = .028 - breath * .012 + open * .11 + explain * -.23
-  const leftElbow = .028 + weight * .018 + open * .12 + welcome * -.18
-  const rightElbow = -.018 - weight * .014 + open * -.08 + explain * .19
+  const thinkingPulse = thinking ? Math.max(0, Math.sin(elapsed * 1.32 + .8)) ** 2 : 0
+  const leftShoulder = -.035 + breath * .018 + open * -.18 + welcome * .13 + thinkingPulse * .08 + (listening ? .05 : 0)
+  const rightShoulder = .028 - breath * .012 + open * .11 + explain * -.23 - thinkingPulse * .05 + (listening ? -.04 : 0)
+  const leftElbow = .028 + weight * .018 + open * .12 + welcome * -.18 + thinkingPulse * .1
+  const rightElbow = -.018 - weight * .014 + open * -.08 + explain * .19 + thinkingPulse * .06
   dampRotation(leftUpperArm, { x: leftUpperBase.x, y: leftUpperBase.y, z: leftUpperBase.z + leftShoulder }, alpha)
   dampRotation(leftLowerArm, { x: leftLowerBase.x + welcome * .05, y: leftLowerBase.y, z: leftLowerBase.z + leftElbow }, alpha)
   dampRotation(rightUpperArm, { x: rightUpperBase.x, y: rightUpperBase.y, z: rightUpperBase.z + rightShoulder }, alpha)
@@ -372,7 +379,7 @@ function applyBaseAiPose(elapsed, alpha) {
   dampRotation(rightLeg, { x: rightLegBase.x - weight * .008, y: rightLegBase.y, z: rightLegBase.z - weight * .018 }, alpha)
   dampRotation(faceGroup, {
     x: faceBase.x + breath * .012 + (props.speaking ? Math.sin(elapsed * 1.05) * .018 : 0),
-    y: faceBase.y + sway * .045 + explain * .04,
+    y: faceBase.y + sway * .045 + explain * .04 + (listening ? .045 : 0),
     z: faceBase.z - weight * .022
   }, alpha)
   dampRotation(human, {
@@ -382,6 +389,13 @@ function applyBaseAiPose(elapsed, alpha) {
   }, alpha)
   human.position.x = THREE.MathUtils.lerp(human.position.x, baseHumanX + sway * .018, alpha)
   human.position.z = THREE.MathUtils.lerp(human.position.z, baseHumanZ + emphasis, alpha)
+
+  // 等待播放/错误时保留安静的可读姿态，不继续执行播报手势。
+  if (waitingPlay || error) {
+    dampRotation(faceGroup, { x: faceBase.x + (error ? -.03 : .01), y: faceBase.y + (error ? -.05 : 0), z: faceBase.z }, alpha)
+    dampRotation(leftUpperArm, { x: leftUpperBase.x, y: leftUpperBase.y, z: leftUpperBase.z + .02 }, alpha)
+    dampRotation(rightUpperArm, { x: rightUpperBase.x, y: rightUpperBase.y, z: rightUpperBase.z - .02 }, alpha)
+  }
 }
 
 function applyMotion(elapsed, delta = 1 / 60) {
