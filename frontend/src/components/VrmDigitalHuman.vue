@@ -23,9 +23,12 @@ let animationFrame
 let resizeObserver
 let clock
 let baseY = 0
+let baseSceneX = 0
+let baseSceneZ = 0
 let lastBlinkAt = 0
 let blinkUntil = 0
 let smoothedPose = []
+let poseLostFrames = 0
 const baseBoneRotations = new Map()
 const POSE_BONES = [
   'head', 'neck', 'spine', 'chest',
@@ -101,44 +104,66 @@ function captureBaseBoneRotations() {
   })
 }
 
-function restoreBonePose() {
+function smoothBoneRotation(bone, target, alpha) {
+  if (!bone) return
+  bone.rotation.x = THREE.MathUtils.lerp(bone.rotation.x, target.x, alpha)
+  bone.rotation.y = THREE.MathUtils.lerp(bone.rotation.y, target.y, alpha)
+  bone.rotation.z = THREE.MathUtils.lerp(bone.rotation.z, target.z, alpha)
+}
+
+function restoreBonePose(delta = 1 / 60) {
+  const alpha = 1 - Math.exp(-12 * Math.max(delta, 0.001))
   baseBoneRotations.forEach((rotation, name) => {
     const bone = getBone(name)
     if (!bone) return
-    bone.rotation.x += (rotation.x - bone.rotation.x) * .14
-    bone.rotation.y += (rotation.y - bone.rotation.y) * .14
-    bone.rotation.z += (rotation.z - bone.rotation.z) * .14
+    smoothBoneRotation(bone, rotation, alpha)
   })
 }
 
 function smoothTeacherPose() {
   const target = props.motionActive && props.pose?.length >= 29 ? props.pose : []
   if (!target.length) {
-    smoothedPose = []
+    // 保留约 200ms 的最后姿态，避免 MediaPipe 20FPS 丢一帧时数字人瞬间
+    // 收回默认姿态；超过窗口后再平滑回到 AI 姿态。
+    poseLostFrames += 1
+    if (poseLostFrames > 12) smoothedPose = []
     return smoothedPose
   }
+  poseLostFrames = 0
   if (smoothedPose.length !== target.length) {
-    smoothedPose = target.map(point => ({ ...point }))
+    smoothedPose = target.map(point => ({
+      x: Number(point.x) || 0,
+      y: Number(point.y) || 0,
+      z: Number(point.z) || 0,
+      visibility: Number.isFinite(point.visibility) ? point.visibility : 1
+    }))
     return smoothedPose
   }
-  // MediaPipe 20 FPS 输出与 Three.js 60 FPS 渲染之间做短时插值，
-  // 保持动作连续，同时避免把过度平滑带来的延迟传递给老师。
-  const alpha = .38
+  // MediaPipe 20 FPS 输出与 Three.js 60 FPS 渲染之间做短时插值。低置信度
+  // 关键点慢一些，高置信度关键点快一些，兼顾稳定性和跟手性。
   target.forEach((point, index) => {
     const current = smoothedPose[index]
-    current.x += (point.x - current.x) * alpha
-    current.y += (point.y - current.y) * alpha
-    current.z += (point.z - current.z) * alpha
-    current.visibility += (point.visibility - current.visibility) * alpha
+    const visibility = Number.isFinite(point.visibility) ? point.visibility : 1
+    const alpha = .2 + Math.max(0, Math.min(1, visibility)) * .28
+    current.x += ((Number(point.x) || 0) - current.x) * alpha
+    current.y += ((Number(point.y) || 0) - current.y) * alpha
+    current.z += ((Number(point.z) || 0) - current.z) * alpha
+    current.visibility += (visibility - current.visibility) * alpha
   })
   return smoothedPose
 }
 
 function posePoint(index, pose = smoothedPose) {
   const point = pose?.[index]
-  if (!point || point.visibility < .38) return null
-  // MediaPipe 的 y 轴向下；VRM 舞台的 y 轴向上。
-  return { x: point.x, y: 1 - point.y, z: point.z || 0 }
+  if (!point || (point.visibility ?? 1) < .38) return null
+  // MediaPipe 使用原始摄像头坐标：x 向右、y 向下。数字人面向观众，
+  // 因此左右必须镜像；统一后 11 号左肩会落在数字人的左侧。
+  return { x: 1 - point.x, y: 1 - point.y, z: Number(point.z) || 0 }
+}
+
+function pointDistance(first, second) {
+  if (!first || !second) return 0
+  return Math.hypot(second.x - first.x, second.y - first.y)
 }
 
 function angleDelta(current, rest) {
@@ -148,72 +173,85 @@ function angleDelta(current, rest) {
   return delta
 }
 
-function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35) {
-  const from = posePoint(start)
-  const to = posePoint(end)
+function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35, alpha, pose) {
+  const from = posePoint(start, pose)
+  const to = posePoint(end, pose)
   const base = baseBoneRotations.get(name)
   const bone = getBone(name)
   if (!from || !to || !base || !bone) return
   const targetAngle = Math.atan2(to.y - from.y, to.x - from.x)
   const delta = Math.max(-limit, Math.min(limit, angleDelta(targetAngle, restAngle) * scale))
-  bone.rotation.z = base.z + delta
+  const targetRotation = base.clone()
+  targetRotation.z += delta
+  smoothBoneRotation(bone, targetRotation, alpha)
 }
 
-function applyTeacherPose(pose = smoothedPose) {
-  // 髋、膝、踝分别使用 23~28 点；没有完整的 29 个关键点时不做半身映射，
-  // 避免老师短暂出画面时把数字人的腿骨旋到错误角度。
-  if (!props.motionActive || props.pose.length < 29 || !vrm) {
-    restoreBonePose()
+function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
+  const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
+  // 无论当前帧是否完整，先向 VRM 原始姿态收敛，再叠加老师的目标角度。
+  // 这样切换老师介入/AI 时不会残留上一种动作。
+  restoreBonePose(delta)
+  if (!props.motionActive || pose.length < 29 || !vrm) {
+    if (vrm) {
+      vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, alpha)
+      vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, baseSceneZ, alpha)
+    }
     return
   }
-  // 老师介入时先清掉上一帧 AI 步态留下的 x/y 旋转，再应用老师姿态，
-  // 避免切换模式后腿部残留 AI 摆动造成映射偏差。
-  baseBoneRotations.forEach((rotation, name) => {
-    const bone = getBone(name)
-    if (!bone) return
-    bone.rotation.x = rotation.x
-    bone.rotation.y = rotation.y
-    bone.rotation.z = rotation.z
-  })
   const nose = posePoint(0, pose)
   const leftShoulder = posePoint(11, pose)
   const rightShoulder = posePoint(12, pose)
   const leftHip = posePoint(23, pose)
   const rightHip = posePoint(24, pose)
   if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
-    restoreBonePose()
     return
   }
 
   const shoulderMid = { x: (leftShoulder.x + rightShoulder.x) / 2, y: (leftShoulder.y + rightShoulder.y) / 2 }
   const hipMid = { x: (leftHip.x + rightHip.x) / 2, y: (leftHip.y + rightHip.y) / 2 }
+  const shoulderWidth = Math.max(pointDistance(leftShoulder, rightShoulder), .08)
   const spine = getBone('spine')
   const chest = getBone('chest')
   const head = getBone('head')
   const spineBase = baseBoneRotations.get('spine')
   const chestBase = baseBoneRotations.get('chest')
   const headBase = baseBoneRotations.get('head')
-  const lean = Math.max(-.42, Math.min(.42, (shoulderMid.x - hipMid.x) * -1.35))
-  if (spine && spineBase) spine.rotation.z = spineBase.z + lean * .55
-  if (chest && chestBase) chest.rotation.z = chestBase.z + lean
+  const lean = THREE.MathUtils.clamp((shoulderMid.x - hipMid.x) / shoulderWidth * -0.22, -.42, .42)
+  const shoulderTilt = THREE.MathUtils.clamp(
+    Math.atan2(rightShoulder.y - leftShoulder.y, rightShoulder.x - leftShoulder.x),
+    -.55,
+    .55
+  )
+  if (spine && spineBase) smoothBoneRotation(spine, { x: spineBase.x, y: spineBase.y, z: spineBase.z + lean * .55 }, alpha)
+  if (chest && chestBase) smoothBoneRotation(chest, { x: chestBase.x, y: chestBase.y, z: chestBase.z + lean + shoulderTilt * .45 }, alpha)
   if (head && headBase) {
-    head.rotation.y = headBase.y + Math.max(-.55, Math.min(.55, (nose.x - shoulderMid.x) * 2.2))
-    head.rotation.x = headBase.x + Math.max(-.38, Math.min(.38, (nose.y - shoulderMid.y) * 1.4))
+    const yaw = THREE.MathUtils.clamp((nose.x - shoulderMid.x) / shoulderWidth * .48, -.55, .55)
+    const pitch = THREE.MathUtils.clamp((nose.y - shoulderMid.y) / shoulderWidth * .34, -.38, .38)
+    smoothBoneRotation(head, { x: headBase.x + pitch, y: headBase.y + yaw, z: headBase.z - shoulderTilt * .35 }, alpha)
   }
 
   // 33 点姿态骨架中：11/12 肩、13/14 肘、15/16 腕、23/24 髋、25/26 膝、27/28 踝。
-  applyLimbRotation('leftUpperArm', 11, 13, Math.PI, .72)
-  applyLimbRotation('leftLowerArm', 13, 15, Math.PI, .72)
-  applyLimbRotation('rightUpperArm', 12, 14, 0, .72)
-  applyLimbRotation('rightLowerArm', 14, 16, 0, .72)
-  applyLimbRotation('leftUpperLeg', 23, 25, -Math.PI / 2, .55, .95)
-  applyLimbRotation('leftLowerLeg', 25, 27, -Math.PI / 2, .55, .95)
-  applyLimbRotation('rightUpperLeg', 24, 26, -Math.PI / 2, .55, .95)
-  applyLimbRotation('rightLowerLeg', 26, 28, -Math.PI / 2, .55, .95)
+  applyLimbRotation('leftUpperArm', 11, 13, Math.PI, .72, 1.35, alpha, pose)
+  applyLimbRotation('leftLowerArm', 13, 15, Math.PI, .72, 1.35, alpha, pose)
+  applyLimbRotation('rightUpperArm', 12, 14, 0, .72, 1.35, alpha, pose)
+  applyLimbRotation('rightLowerArm', 14, 16, 0, .72, 1.35, alpha, pose)
+  applyLimbRotation('leftUpperLeg', 23, 25, -Math.PI / 2, .55, .95, alpha, pose)
+  applyLimbRotation('leftLowerLeg', 25, 27, -Math.PI / 2, .55, .95, alpha, pose)
+  applyLimbRotation('rightUpperLeg', 24, 26, -Math.PI / 2, .55, .95, alpha, pose)
+  applyLimbRotation('rightLowerLeg', 26, 28, -Math.PI / 2, .55, .95, alpha, pose)
+
+  // 保留轻微横向位移，让老师左右移动时数字人有位置反馈；位移限幅避免
+  // 姿态点瞬时异常把模型拖出卡片。
+  const centerX = (hipMid.x + shoulderMid.x) / 2
+  const centerZ = (Number(leftHip.z) + Number(rightHip.z)) / 2
+  const targetX = baseSceneX + THREE.MathUtils.clamp((centerX - .5) * .42, -.18, .18)
+  const targetZ = baseSceneZ + THREE.MathUtils.clamp(-centerZ * .16, -.08, .08)
+  vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, targetX, alpha)
+  vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, targetZ, alpha)
 }
 
 // AI 动作模式不申请摄像头，使用播报节奏驱动轻微点头和身体呼吸，让回复有可见反馈。
-function applyAiMotion(elapsed) {
+function applyAiMotion(elapsed, delta = 1 / 60) {
   if (props.motionActive || !vrm) return
   const head = getBone('head')
   const neck = getBone('neck')
@@ -269,6 +307,9 @@ function applyAiMotion(elapsed) {
     rightLowerLeg.rotation.z = rightLowerLegBase.z + gait * 1.2
     rightLowerLeg.rotation.x = rightLowerLegBase.x + gait * .28
   }
+  const resetAlpha = 1 - Math.exp(-10 * Math.max(delta, 0.001))
+  vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, resetAlpha)
+  vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, baseSceneZ, resetAlpha)
 }
 
 function animate() {
@@ -278,8 +319,8 @@ function animate() {
   if (vrm) {
     vrm.scene.position.y = baseY + Math.sin(elapsed * 1.3) * .018
     const pose = smoothTeacherPose()
-    applyTeacherPose(pose)
-    applyAiMotion(elapsed)
+    applyTeacherPose(pose, delta)
+    applyAiMotion(elapsed, delta)
     updateExpressions(elapsed)
     vrm.update(delta)
   }
@@ -302,6 +343,8 @@ async function loadAvatar() {
     // Align the lowest visible vertex to the stage floor. Centering the
     // whole box around zero makes some VRM rigs disappear below the camera.
     baseY = -box.min.y + .02
+    baseSceneX = vrm.scene.position.x
+    baseSceneZ = vrm.scene.position.z
     vrm.scene.position.y = baseY
     scene.add(vrm.scene)
     captureBaseBoneRotations()

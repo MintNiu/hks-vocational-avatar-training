@@ -30,6 +30,10 @@ let rightLowerArm
 let leftLeg
 let rightLeg
 let smoothedPose = []
+let poseLostFrames = 0
+const baseJointRotations = new Map()
+let baseHumanX = 0
+let baseHumanZ = 0
 
 function material(color, roughness = .62, metalness = .04) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness })
@@ -179,79 +183,209 @@ function addBody() {
   human.add(leftLeg, rightLeg)
 }
 
+function captureBaseJointRotations() {
+  baseJointRotations.clear()
+  ;[
+    ['human', human],
+    ['face', faceGroup],
+    ['leftUpperArm', leftUpperArm],
+    ['leftLowerArm', leftLowerArm],
+    ['rightUpperArm', rightUpperArm],
+    ['rightLowerArm', rightLowerArm],
+    ['leftLeg', leftLeg],
+    ['rightLeg', rightLeg]
+  ].forEach(([name, object]) => {
+    if (object) baseJointRotations.set(name, object.rotation.clone())
+  })
+}
+
+function dampRotation(object, target, alpha) {
+  if (!object) return
+  object.rotation.x = THREE.MathUtils.lerp(object.rotation.x, target.x, alpha)
+  object.rotation.y = THREE.MathUtils.lerp(object.rotation.y, target.y, alpha)
+  object.rotation.z = THREE.MathUtils.lerp(object.rotation.z, target.z, alpha)
+}
+
+function baseRotation(name) {
+  return baseJointRotations.get(name) || new THREE.Euler()
+}
+
 function smoothTeacherPose() {
   const target = props.motionActive && props.pose?.length >= 29 ? props.pose : []
   if (!target.length) {
-    smoothedPose = []
+    // MediaPipe 短时丢帧时继续沿用最后一帧，避免真人数字人突然塌回默认姿态。
+    poseLostFrames += 1
+    if (poseLostFrames > 12) smoothedPose = []
     return smoothedPose
   }
+  poseLostFrames = 0
   if (smoothedPose.length !== target.length) {
-    smoothedPose = target.map(point => ({ ...point }))
+    smoothedPose = target.map(point => ({
+      x: Number(point.x) || 0,
+      y: Number(point.y) || 0,
+      z: Number(point.z) || 0,
+      visibility: Number.isFinite(point.visibility) ? point.visibility : 1
+    }))
     return smoothedPose
   }
-  // 60 FPS 渲染中对 20 FPS 姿态结果做短时插值，响应更快且不会抖动。
-  const alpha = .38
+  // 高置信度关键点跟手，低置信度关键点更稳，避免手腕/脚踝抖动放大到模型。
   target.forEach((point, index) => {
     const current = smoothedPose[index]
-    current.x += (point.x - current.x) * alpha
-    current.y += (point.y - current.y) * alpha
-    current.z += (point.z - current.z) * alpha
-    current.visibility += (point.visibility - current.visibility) * alpha
+    const visibility = Number.isFinite(point.visibility) ? point.visibility : 1
+    const alpha = .2 + Math.max(0, Math.min(1, visibility)) * .28
+    current.x += ((Number(point.x) || 0) - current.x) * alpha
+    current.y += ((Number(point.y) || 0) - current.y) * alpha
+    current.z += ((Number(point.z) || 0) - current.z) * alpha
+    current.visibility += (visibility - current.visibility) * alpha
   })
   return smoothedPose
 }
 
-function getPoseAngle(start, end, fallback, pose = smoothedPose) {
-  const from = pose?.[start]
-  const to = pose?.[end]
-  if (!from || !to || from.visibility < .38 || to.visibility < .38) return fallback
-  // MediaPipe y 轴向下，Three.js 人像 y 轴向上，因此取反。
-  return Math.atan2(-(to.y - from.y), (1 - to.x) - (1 - from.x))
+function posePoint(index, pose = smoothedPose) {
+  const item = pose?.[index]
+  if (!item || (item.visibility ?? 1) < .38) return null
+  // 使用与 VRM 相同的面向用户镜像坐标，保证两个真人数字人左右动作一致。
+  return { x: 1 - item.x, y: 1 - item.y, z: Number(item.z) || 0 }
 }
 
-function applyMotion(elapsed) {
+function getPoseAngle(start, end, fallback, pose = smoothedPose) {
+  const from = posePoint(start, pose)
+  const to = posePoint(end, pose)
+  if (!from || !to) return fallback
+  return Math.atan2(to.y - from.y, to.x - from.x)
+}
+
+function getRelativeLimbRotation(start, end, parentStart, parentEnd, fallback, pose) {
+  const from = posePoint(start, pose)
+  const to = posePoint(end, pose)
+  const parentFrom = posePoint(parentStart, pose)
+  const parentTo = posePoint(parentEnd, pose)
+  if (!from || !to || !parentFrom || !parentTo) return fallback
+  const world = Math.atan2(to.y - from.y, to.x - from.x)
+  const parentWorld = Math.atan2(parentTo.y - parentFrom.y, parentTo.x - parentFrom.x)
+  let delta = world - parentWorld
+  while (delta > Math.PI) delta -= Math.PI * 2
+  while (delta < -Math.PI) delta += Math.PI * 2
+  return delta
+}
+
+function poseCenter(pose = smoothedPose) {
+  const shoulderLeft = posePoint(11, pose)
+  const shoulderRight = posePoint(12, pose)
+  const hipLeft = posePoint(23, pose)
+  const hipRight = posePoint(24, pose)
+  if (!shoulderLeft || !shoulderRight || !hipLeft || !hipRight) return null
+  return {
+    shoulderLeft,
+    shoulderRight,
+    hipLeft,
+    hipRight,
+    shoulder: { x: (shoulderLeft.x + shoulderRight.x) / 2, y: (shoulderLeft.y + shoulderRight.y) / 2 },
+    hip: { x: (hipLeft.x + hipRight.x) / 2, y: (hipLeft.y + hipRight.y) / 2 },
+    shoulderWidth: Math.max(Math.hypot(shoulderRight.x - shoulderLeft.x, shoulderRight.y - shoulderLeft.y), .08)
+  }
+}
+
+function restoreBasePose(alpha) {
+  baseJointRotations.forEach((rotation, name) => {
+    const object = name === 'human' ? human : name === 'face' ? faceGroup : {
+      leftUpperArm,
+      leftLowerArm,
+      rightUpperArm,
+      rightLowerArm,
+      leftLeg,
+      rightLeg
+    }[name]
+    dampRotation(object, rotation, alpha)
+  })
+}
+
+function applyPoseLimb(object, worldAngle, alpha, localOffset = Math.PI / 2) {
+  if (!object) return
+  const key = object === leftUpperArm ? 'leftUpperArm' : object === leftLowerArm ? 'leftLowerArm' : object === rightUpperArm ? 'rightUpperArm' : object === rightLowerArm ? 'rightLowerArm' : object === leftLeg ? 'leftLeg' : 'rightLeg'
+  const base = baseRotation(key)
+  // 圆柱肢体的默认世界方向是 -Y；使用最短角差可以避免抬手经过 -PI/PI
+  // 边界时发生 360° 翻转。
+  const neutralWorldAngle = -Math.PI / 2 + base.z
+  const delta = angleDelta(worldAngle, neutralWorldAngle)
+  dampRotation(object, { x: base.x, y: base.y, z: base.z + delta }, alpha)
+}
+
+function applyRelativePoseLimb(object, relativeAngle, alpha) {
+  if (!object) return
+  const key = object === leftLowerArm ? 'leftLowerArm' : 'rightLowerArm'
+  const base = baseRotation(key)
+  dampRotation(object, { x: base.x, y: base.y, z: base.z + angleDelta(relativeAngle, base.z) }, alpha)
+}
+
+function applyMotion(elapsed, delta = 1 / 60) {
   const talking = props.speaking
   const gesture = talking ? Math.sin(elapsed * 3.2) * .18 : Math.sin(elapsed * 1.25) * .06
   const gait = Math.sin(elapsed * (talking ? 3.8 : 1.6)) * (talking ? .12 : .055)
-  // MediaPipe Pose 输出 33 点；只有在躯干、髋、膝和踝同时可用时才进入
-  // 全身映射，避免老师短暂出画面时把局部动作误认为完整姿态。
+  const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   const pose = smoothTeacherPose()
+  // 每帧先回归基准，再叠加当前目标；所有角度均使用同一阻尼系数，
+  // 不再把 20FPS 姿态采样直接写成 60FPS 的骨骼跳变。
+  restoreBasePose(alpha)
   if (props.motionActive && pose.length >= 29) {
-    leftUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(11, 13, .55, pose) - .2, -1.2, 1.2)
-    leftLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(13, 15, .35, pose) - .55, -1.4, 1.4)
-    rightUpperArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(12, 14, 2.6, pose) + .2, -1.2, 1.2)
-    rightLowerArm.rotation.z = THREE.MathUtils.clamp(getPoseAngle(14, 16, 2.8, pose) - 2.45, -1.4, 1.4)
-    leftLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(23, 25, -1.62, pose) + 1.62, -.55, .55)
-    rightLeg.rotation.z = THREE.MathUtils.clamp(getPoseAngle(24, 26, -1.52, pose) + 1.52, -.55, .55)
-    const nose = pose[0]
-    const shoulderLeft = pose[11]
-    const shoulderRight = pose[12]
-    const hipLeft = pose[23]
-    const hipRight = pose[24]
-    if (nose && shoulderLeft && shoulderRight && hipLeft && hipRight) {
-      const shoulderX = (shoulderLeft.x + shoulderRight.x) / 2
-      const shoulderY = (shoulderLeft.y + shoulderRight.y) / 2
-      const hipX = (hipLeft.x + hipRight.x) / 2
-      faceGroup.rotation.y = THREE.MathUtils.clamp((nose.x - shoulderX) * 1.6, -.45, .45)
-      faceGroup.rotation.z = THREE.MathUtils.clamp((shoulderX - hipX) * 1.1, -.35, .35)
-      human.rotation.z = THREE.MathUtils.clamp((shoulderX - hipX) * -1.2, -.3, .3)
-      // 头部上下姿态用 face group 的 x 轴轻微俯仰表达。
-      faceGroup.rotation.x = THREE.MathUtils.clamp((nose.y - shoulderY) * -.8, -.3, .3)
+    const center = poseCenter(pose)
+    const nose = posePoint(0, pose)
+    if (center && nose) {
+      const leftUpperAngle = getPoseAngle(11, 13, -Math.PI / 2, pose)
+      const rightUpperAngle = getPoseAngle(12, 14, -Math.PI / 2, pose)
+      const leftLowerAngle = getRelativeLimbRotation(13, 15, 11, 13, 0, pose)
+      const rightLowerAngle = getRelativeLimbRotation(14, 16, 12, 14, 0, pose)
+      const leftLegAngle = getPoseAngle(23, 25, -Math.PI / 2, pose)
+      const rightLegAngle = getPoseAngle(24, 26, -Math.PI / 2, pose)
+
+      // 圆柱肢体默认沿局部 -Y 方向，worldAngle + PI/2 将 MediaPipe
+      // 的骨段方向转换为 Three.js 的局部 Z 旋转；前臂使用相对父骨段角度。
+      applyPoseLimb(leftUpperArm, leftUpperAngle, alpha)
+      applyPoseLimb(rightUpperArm, rightUpperAngle, alpha)
+      applyRelativePoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftLowerAngle, -1.7, 1.7), alpha)
+      applyRelativePoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightLowerAngle, -1.7, 1.7), alpha)
+      applyPoseLimb(leftLeg, leftLegAngle, alpha)
+      applyPoseLimb(rightLeg, rightLegAngle, alpha)
+
+      const yaw = THREE.MathUtils.clamp((nose.x - center.shoulder.x) / center.shoulderWidth * .52, -.55, .55)
+      const pitch = THREE.MathUtils.clamp((nose.y - center.shoulder.y) / center.shoulderWidth * .34, -.38, .38)
+      const shoulderTilt = THREE.MathUtils.clamp(
+        Math.atan2(center.shoulderRight.y - center.shoulderLeft.y, center.shoulderRight.x - center.shoulderLeft.x),
+        -.55,
+        .55
+      )
+      const lean = THREE.MathUtils.clamp((center.shoulder.x - center.hip.x) / center.shoulderWidth * -.22, -.42, .42)
+      const faceBase = baseRotation('face')
+      const humanBase = baseRotation('human')
+      dampRotation(faceGroup, { x: faceBase.x + pitch, y: faceBase.y + yaw, z: faceBase.z - shoulderTilt * .35 }, alpha)
+      dampRotation(human, { x: humanBase.x, y: humanBase.y, z: humanBase.z + lean }, alpha)
+
+      // 用髋部中心提供轻微横向反馈，限幅保证数字人始终留在卡片内。
+      const targetX = baseHumanX + THREE.MathUtils.clamp((center.hip.x - .5) * .34, -.16, .16)
+      const targetZ = baseHumanZ + THREE.MathUtils.clamp(-(center.hipLeft.z + center.hipRight.z) * .08, -.06, .06)
+      human.position.x = THREE.MathUtils.lerp(human.position.x, targetX, alpha)
+      human.position.z = THREE.MathUtils.lerp(human.position.z, targetZ, alpha)
     }
   } else {
-    leftUpperArm.rotation.z = -.22 + gesture
-    leftLowerArm.rotation.z = .46 - gesture * 1.4
-    rightUpperArm.rotation.z = .22 - gesture
-    rightLowerArm.rotation.z = -.46 + gesture * 1.4
-    leftLeg.rotation.z = -.04 + gait
-    rightLeg.rotation.z = .04 - gait
-    faceGroup.rotation.x = Math.sin(elapsed * .8) * .018
-    faceGroup.rotation.y = 0
-    faceGroup.rotation.z = 0
-    human.rotation.z = 0
+    const leftUpperBase = baseRotation('leftUpperArm')
+    const leftLowerBase = baseRotation('leftLowerArm')
+    const rightUpperBase = baseRotation('rightUpperArm')
+    const rightLowerBase = baseRotation('rightLowerArm')
+    const leftLegBase = baseRotation('leftLeg')
+    const rightLegBase = baseRotation('rightLeg')
+    dampRotation(leftUpperArm, { x: leftUpperBase.x, y: leftUpperBase.y, z: leftUpperBase.z + gesture }, alpha)
+    dampRotation(leftLowerArm, { x: leftLowerBase.x, y: leftLowerBase.y, z: leftLowerBase.z - gesture * 1.4 }, alpha)
+    dampRotation(rightUpperArm, { x: rightUpperBase.x, y: rightUpperBase.y, z: rightUpperBase.z - gesture }, alpha)
+    dampRotation(rightLowerArm, { x: rightLowerBase.x, y: rightLowerBase.y, z: rightLowerBase.z + gesture * 1.4 }, alpha)
+    dampRotation(leftLeg, { x: leftLegBase.x, y: leftLegBase.y, z: leftLegBase.z + gait }, alpha)
+    dampRotation(rightLeg, { x: rightLegBase.x, y: rightLegBase.y, z: rightLegBase.z - gait }, alpha)
+    const faceBase = baseRotation('face')
+    const humanBase = baseRotation('human')
+    dampRotation(faceGroup, { x: faceBase.x + Math.sin(elapsed * .8) * .018, y: faceBase.y, z: faceBase.z }, alpha)
+    dampRotation(human, { x: humanBase.x, y: humanBase.y + Math.sin(elapsed * .5) * .045, z: humanBase.z }, alpha)
+    human.position.x = THREE.MathUtils.lerp(human.position.x, baseHumanX, alpha)
+    human.position.z = THREE.MathUtils.lerp(human.position.z, baseHumanZ, alpha)
   }
-  leftUpperArm.rotation.y = Math.sin(elapsed * .8) * .035
-  rightUpperArm.rotation.y = -Math.sin(elapsed * .8) * .035
   const blink = Math.sin(elapsed * .62) > .996 || Math.sin(elapsed * .62 + 1.7) > .999
   eyeLeft.scale.y = blink ? .08 : 1
   eyeRight.scale.y = blink ? .08 : 1
@@ -262,7 +396,6 @@ function applyMotion(elapsed) {
     rightSclera.scale.y = blink ? .1 : .72
   }
   human.position.y = .06 + Math.sin(elapsed * 1.35) * .025
-  human.rotation.y = Math.sin(elapsed * .5) * .045
 }
 
 function resize() {
@@ -277,8 +410,9 @@ function resize() {
 
 function animate() {
   animationFrame = window.requestAnimationFrame(animate)
-  const elapsed = clock.getElapsedTime()
-  applyMotion(elapsed)
+  const delta = clock.getDelta()
+  const elapsed = clock.elapsedTime
+  applyMotion(elapsed, delta)
   renderer.render(scene, camera)
 }
 
@@ -307,6 +441,9 @@ onMounted(() => {
   human.scale.setScalar(.76)
   addBody()
   addFace()
+  captureBaseJointRotations()
+  baseHumanX = human.position.x
+  baseHumanZ = human.position.z
   scene.add(human)
   clock = new THREE.Clock()
   resizeObserver = new ResizeObserver(resize)
