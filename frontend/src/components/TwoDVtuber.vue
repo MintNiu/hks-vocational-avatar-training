@@ -12,11 +12,12 @@ const canvasRef = ref(null)
 let context
 let animationFrame
 let startedAt = 0
+const smoothedAngles = new Map()
 
-function point(index, width, height) {
+function point(index, width, height, minVisibility = .38) {
   const item = props.pose?.[index]
-  if (!item || item.visibility < .38) return null
-  return { x: (1 - item.x) * width, y: item.y * height }
+  if (!item || (item.visibility ?? 1) < minVisibility) return null
+  return { x: (1 - item.x) * width, y: item.y * height, z: Number(item.z) || 0 }
 }
 
 function limbAngle(start, end, width, height, fallback) {
@@ -24,6 +25,69 @@ function limbAngle(start, end, width, height, fallback) {
   const to = point(end, width, height)
   if (!from || !to) return fallback
   return Math.atan2(to.y - from.y, to.x - from.x)
+}
+
+function angleDelta(current, previous) {
+  let delta = current - previous
+  while (delta > Math.PI) delta -= Math.PI * 2
+  while (delta < -Math.PI) delta += Math.PI * 2
+  return delta
+}
+
+function smoothAngle(key, target, alpha = .22) {
+  const previous = smoothedAngles.get(key)
+  if (!Number.isFinite(target)) return previous ?? 0
+  if (!Number.isFinite(previous)) {
+    smoothedAngles.set(key, target)
+    return target
+  }
+  const next = previous + angleDelta(target, previous) * alpha
+  smoothedAngles.set(key, next)
+  return next
+}
+
+function smoothScalar(key, target, alpha = .22) {
+  const previous = smoothedAngles.get(key)
+  if (!Number.isFinite(target)) return previous ?? 0
+  const next = Number.isFinite(previous) ? previous + (target - previous) * alpha : target
+  smoothedAngles.set(key, next)
+  return next
+}
+
+/**
+ * 2D 模式也沿用胸前手势判定：腕部靠近肩髋之间的胸口锚点时，
+ * 前臂改为指向胸口，避免仅按屏幕角度把双手画成向外伸直。
+ */
+function chestGesture(side, width, height) {
+  const isLeft = side === 'left'
+  const shoulder = point(isLeft ? 11 : 12, width, height)
+  const elbow = point(isLeft ? 13 : 14, width, height, .28)
+  const wrist = point(isLeft ? 15 : 16, width, height, .16)
+  const leftShoulder = point(11, width, height)
+  const rightShoulder = point(12, width, height)
+  const leftHip = point(23, width, height)
+  const rightHip = point(24, width, height)
+  if (!shoulder || !elbow || !leftShoulder || !rightShoulder || !leftHip || !rightHip) return { blend: 0 }
+  const shoulderWidth = Math.max(Math.hypot(rightShoulder.x - leftShoulder.x, rightShoulder.y - leftShoulder.y), 10)
+  const shoulderMid = { x: (leftShoulder.x + rightShoulder.x) / 2, y: (leftShoulder.y + rightShoulder.y) / 2 }
+  const hipMid = { x: (leftHip.x + rightHip.x) / 2, y: (leftHip.y + rightHip.y) / 2 }
+  const chest = { x: shoulderMid.x, y: shoulderMid.y + (hipMid.y - shoulderMid.y) * .42, z: (leftShoulder.z + rightShoulder.z) / 2 }
+  const target = wrist || {
+    x: elbow.x + (chest.x - elbow.x) * .62,
+    y: elbow.y + (chest.y - elbow.y) * .62,
+    z: elbow.z + (chest.z - elbow.z) * .62 - .018
+  }
+  const radial = Math.hypot((target.x - chest.x) / shoulderWidth, (target.y - chest.y) / shoulderWidth)
+  const proximity = Math.max(0, Math.min(1, 1 - (radial - .2) / .86))
+  const vertical = Math.max(0, Math.min(1, 1 - Math.abs(target.y - chest.y) / Math.max(shoulderWidth * .62, 12)))
+  const elbowDistance = Math.hypot((elbow.x - chest.x) / shoulderWidth, (elbow.y - chest.y) / shoulderWidth)
+  const elbowProximity = Math.max(0, Math.min(1, 1 - elbowDistance / 1.08))
+  const depthForward = Math.max(0, Math.min(1, (chest.z - target.z - .012) / .16))
+  const targetBlend = Math.max(0, Math.min(1, proximity * (.45 + vertical * .3 + elbowProximity * .2) + depthForward * .08))
+  const blend = smoothScalar(`chest-${side}`, targetBlend, targetBlend > (smoothedAngles.get(`chest-${side}`) ?? 0) ? .25 : .14)
+  const upperAngle = Math.atan2(elbow.y - shoulder.y, elbow.x - shoulder.x)
+  const handAngle = Math.atan2(target.y - elbow.y, target.x - elbow.x)
+  return { blend: Math.max(0, Math.min(1, blend)), upperAngle, lowerAngle: handAngle }
 }
 
 function roundRect(ctx, x, y, width, height, radius) {
@@ -84,10 +148,18 @@ function drawFrame(timestamp) {
   const teacherLeftLower = limbAngle(13, 15, width, height, Math.PI * .45)
   const teacherRightUpper = limbAngle(12, 14, width, height, Math.PI * .35)
   const teacherRightLower = limbAngle(14, 16, width, height, Math.PI * .55)
+  const leftChest = props.motionActive ? chestGesture('left', width, height) : { blend: 0 }
+  const rightChest = props.motionActive ? chestGesture('right', width, height) : { blend: 0 }
+  const leftChestUpper = leftChest.upperAngle ?? teacherLeftUpper
+  const rightChestUpper = rightChest.upperAngle ?? teacherRightUpper
+  const leftChestLower = leftChest.lowerAngle ?? teacherLeftLower
+  const rightChestLower = rightChest.lowerAngle ?? teacherRightLower
   const teacherLeftUpperLeg = limbAngle(23, 25, width, height, Math.PI * .5)
   const teacherLeftLowerLeg = limbAngle(25, 27, width, height, Math.PI * .5)
   const teacherRightUpperLeg = limbAngle(24, 26, width, height, Math.PI * .5)
   const teacherRightLowerLeg = limbAngle(26, 28, width, height, Math.PI * .5)
+  const teacherLeftFoot = limbAngle(27, 31, width, height, Math.PI * .18)
+  const teacherRightFoot = limbAngle(28, 32, width, height, Math.PI * .82)
   const nose = point(0, width, height)
   const teacherShoulderLeft = point(11, width, height)
   const teacherShoulderRight = point(12, width, height)
@@ -95,15 +167,21 @@ function drawFrame(timestamp) {
     ? Math.max(-.28, Math.min(.28, (teacherShoulderLeft.y - teacherShoulderRight.y) * .012))
     : Math.sin(elapsed * .8) * .018
   const aiWave = talking ? Math.sin(elapsed * 4.2) * .18 : Math.sin(elapsed * 1.1) * .06
-  const leftUpper = props.motionActive ? teacherLeftUpper : Math.PI * .66 + aiWave
-  const leftLower = props.motionActive ? teacherLeftLower : Math.PI * .52 - aiWave * 1.2
-  const rightUpper = props.motionActive ? teacherRightUpper : Math.PI * .34 - aiWave
-  const rightLower = props.motionActive ? teacherRightLower : Math.PI * .5 + aiWave * 1.2
+  const leftUpperTarget = props.motionActive ? (leftChest.blend > .12 ? leftChestUpper : teacherLeftUpper) : Math.PI * .66 + aiWave
+  const leftLowerTarget = props.motionActive ? (leftChest.blend > .12 ? leftChestLower : teacherLeftLower) : Math.PI * .52 - aiWave * 1.2
+  const rightUpperTarget = props.motionActive ? (rightChest.blend > .12 ? rightChestUpper : teacherRightUpper) : Math.PI * .34 - aiWave
+  const rightLowerTarget = props.motionActive ? (rightChest.blend > .12 ? rightChestLower : teacherRightLower) : Math.PI * .5 + aiWave * 1.2
+  const leftUpper = smoothAngle('leftUpper', leftUpperTarget)
+  const leftLower = smoothAngle('leftLower', leftLowerTarget)
+  const rightUpper = smoothAngle('rightUpper', rightUpperTarget)
+  const rightLower = smoothAngle('rightLower', rightLowerTarget)
   const gait = Math.sin(elapsed * (talking ? 3.8 : 1.5)) * (talking ? .16 : .07)
-  const leftUpperLeg = props.motionActive ? teacherLeftUpperLeg : Math.PI * .5 + gait
-  const leftLowerLeg = props.motionActive ? teacherLeftLowerLeg : Math.PI * .5 - gait * 1.35
-  const rightUpperLeg = props.motionActive ? teacherRightUpperLeg : Math.PI * .5 - gait
-  const rightLowerLeg = props.motionActive ? teacherRightLowerLeg : Math.PI * .5 + gait * 1.35
+  const leftUpperLeg = smoothAngle('leftUpperLeg', props.motionActive ? teacherLeftUpperLeg : Math.PI * .5 + gait)
+  const leftLowerLeg = smoothAngle('leftLowerLeg', props.motionActive ? teacherLeftLowerLeg : Math.PI * .5 - gait * 1.35)
+  const rightUpperLeg = smoothAngle('rightUpperLeg', props.motionActive ? teacherRightUpperLeg : Math.PI * .5 - gait)
+  const rightLowerLeg = smoothAngle('rightLowerLeg', props.motionActive ? teacherRightLowerLeg : Math.PI * .5 + gait * 1.35)
+  const leftFoot = smoothAngle('leftFoot', props.motionActive ? teacherLeftFoot : Math.PI * .12)
+  const rightFoot = smoothAngle('rightFoot', props.motionActive ? teacherRightFoot : Math.PI * .88)
 
   // 躯干和外套。
   context.save()
@@ -133,9 +211,15 @@ function drawFrame(timestamp) {
   const leftHip = { x: cx - 25, y: 202 }
   const rightHip = { x: cx + 25, y: 202 }
   drawLimb(context, leftHip, 20, leftUpperLeg, 14, '#172f5b', '#5c83c7')
-  drawLimb(context, { x: leftHip.x + Math.cos(leftUpperLeg) * 19, y: leftHip.y + Math.sin(leftUpperLeg) * 19 }, 20, leftLowerLeg, 12, '#1a396b', '#7a9df0')
+  const leftKnee = { x: leftHip.x + Math.cos(leftUpperLeg) * 19, y: leftHip.y + Math.sin(leftUpperLeg) * 19 }
+  const leftAnkle = { x: leftKnee.x + Math.cos(leftLowerLeg) * 19, y: leftKnee.y + Math.sin(leftLowerLeg) * 19 }
+  drawLimb(context, leftKnee, 20, leftLowerLeg, 12, '#1a396b', '#7a9df0')
+  drawLimb(context, leftAnkle, 12, leftFoot, 10, '#182d55', '#86b4ff')
   drawLimb(context, rightHip, 20, rightUpperLeg, 14, '#172f5b', '#5c83c7')
-  drawLimb(context, { x: rightHip.x + Math.cos(rightUpperLeg) * 19, y: rightHip.y + Math.sin(rightUpperLeg) * 19 }, 20, rightLowerLeg, 12, '#1a396b', '#7a9df0')
+  const rightKnee = { x: rightHip.x + Math.cos(rightUpperLeg) * 19, y: rightHip.y + Math.sin(rightUpperLeg) * 19 }
+  const rightAnkle = { x: rightKnee.x + Math.cos(rightLowerLeg) * 19, y: rightKnee.y + Math.sin(rightLowerLeg) * 19 }
+  drawLimb(context, rightKnee, 20, rightLowerLeg, 12, '#1a396b', '#7a9df0')
+  drawLimb(context, rightAnkle, 12, rightFoot, 10, '#182d55', '#86b4ff')
 
   drawLimb(context, leftShoulder, 49, leftUpper, 20, '#1a4b7e', '#67dce0')
   drawLimb(context, { x: leftShoulder.x + Math.cos(leftUpper) * 45, y: leftShoulder.y + Math.sin(leftUpper) * 45 }, 40, leftLower, 17, '#234c8a', '#7f9bff')
