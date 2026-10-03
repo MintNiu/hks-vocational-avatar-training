@@ -34,8 +34,18 @@ const baseBoneRotations = new Map()
 const POSE_BONES = [
   'hips', 'head', 'neck', 'spine', 'chest', 'leftHand', 'rightHand',
   'leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm',
-  'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'
+  'leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg',
+  'leftFoot', 'rightFoot', 'leftToes', 'rightToes'
 ]
+
+// 腿部姿态使用独立的短时跟踪器。摄像头中脚踝很容易被桌面、衣物或画面
+// 边缘遮挡，直接把这一帧清零会造成腿脚突然弹回 T-Pose；保留最近一次可信
+// 位置，并在很短的窗口内逐渐降低影响，可以让动作连续而不拖影。
+const legTrackers = {
+  left: { ankle: null, ankleLoss: 0, toe: null, toeLoss: 0 },
+  right: { ankle: null, ankleLoss: 0, toe: null, toeLoss: 0 }
+}
+let poseDepthReference = null
 
 function createCamera(width, height) {
   const aspect = Math.max(width / Math.max(height, 1), .5)
@@ -165,6 +175,164 @@ function posePoint(index, pose = smoothedPose, minVisibility = .38) {
 function pointDistance(first, second) {
   if (!first || !second) return 0
   return Math.hypot(second.x - first.x, second.y - first.y)
+}
+
+function resetLegTrackers() {
+  Object.values(legTrackers).forEach(tracker => {
+    tracker.ankle = null
+    tracker.ankleLoss = 0
+    tracker.toe = null
+    tracker.toeLoss = 0
+  })
+}
+
+function smoothTrackedPoint(previous, next, alpha = .38) {
+  if (!next) return previous
+  if (!previous) return { ...next }
+  return {
+    x: THREE.MathUtils.lerp(previous.x, next.x, alpha),
+    y: THREE.MathUtils.lerp(previous.y, next.y, alpha),
+    z: THREE.MathUtils.lerp(previous.z, next.z, alpha)
+  }
+}
+
+/**
+ * 取得一条可用于 IK 近似的腿部链。脚踝短时不可见时优先沿上腿方向外推，
+ * 并在可用时叠加上一帧的脚踝位置；这样抬腿、屈膝和迈步不会因一个低置信度
+ * 关键点把整条腿复位。这里的估计点只参与渲染，不会写回姿态采集数据。
+ */
+function resolveLegChain(side, delta, shoulderWidth, pose) {
+  const isLeft = side === 'left'
+  const tracker = legTrackers[side]
+  const hip = posePoint(isLeft ? 23 : 24, pose, .38)
+  const knee = posePoint(isLeft ? 25 : 26, pose, .3)
+  if (!hip || !knee) {
+    tracker.ankleLoss += delta
+    tracker.toeLoss += delta
+    return null
+  }
+
+  const ankleIndex = isLeft ? 27 : 28
+  const toeIndex = isLeft ? 31 : 32
+  const rawAnkle = posePoint(ankleIndex, pose, .22)
+  const rawToe = posePoint(toeIndex, pose, .2)
+  const upperLength = Math.max(pointDistance(hip, knee), shoulderWidth * .42)
+  const lowerLength = Math.max(upperLength * .92, shoulderWidth * .36)
+  let ankle = rawAnkle
+  let ankleEstimated = false
+  if (rawAnkle) {
+    tracker.ankleLoss = 0
+    tracker.ankle = smoothTrackedPoint(tracker.ankle, rawAnkle, .46)
+    ankle = tracker.ankle
+  } else {
+    tracker.ankleLoss += delta
+    // 约 220ms 的缓存足够跨过一两个 MediaPipe 丢帧，同时不会让模型
+    // 长时间粘在旧脚位。超过窗口后用髋-膝方向做保守外推，保持站立稳定。
+    const cached = tracker.ankleLoss < .22 ? tracker.ankle : null
+    const directionX = knee.x - hip.x
+    const directionY = knee.y - hip.y
+    const directionZ = knee.z - hip.z
+    const directionLength = Math.hypot(directionX, directionY, directionZ) || 1
+    const estimate = {
+      x: knee.x + directionX / directionLength * lowerLength,
+      y: knee.y + directionY / directionLength * lowerLength,
+      z: knee.z + directionZ / directionLength * lowerLength * .35
+    }
+    ankle = cached ? smoothTrackedPoint(cached, estimate, .15) : estimate
+    tracker.ankle = ankle
+    ankleEstimated = true
+  }
+
+  let toe = rawToe
+  let toeEstimated = false
+  if (rawToe) {
+    tracker.toeLoss = 0
+    tracker.toe = smoothTrackedPoint(tracker.toe, rawToe, .42)
+    toe = tracker.toe
+  } else {
+    tracker.toeLoss += delta
+    const cached = tracker.toeLoss < .18 ? tracker.toe : null
+    // MediaPipe 脚尖不可见时，把脚尖放在踝部前下方；只有有真实脚尖时
+    // 才增强脚部朝向，避免低置信度 z 抖动传到脚掌。
+    const forwardSign = isLeft ? 1 : -1
+    const estimate = {
+      x: ankle.x + forwardSign * shoulderWidth * .08,
+      y: ankle.y - shoulderWidth * .16,
+      z: ankle.z - .02
+    }
+    toe = cached ? smoothTrackedPoint(cached, estimate, .12) : estimate
+    tracker.toe = toe
+    toeEstimated = true
+  }
+
+  return { hip, knee, ankle, toe, ankleEstimated, toeEstimated }
+}
+
+/**
+ * 腿部是父子骨骼链，膝下方向必须先减去髋-膝方向再写入 lowerLeg 的局部
+ * 旋转；否则迈步时会把大腿旋转重复叠加到小腿。z 深度映射到 y 轴只保留
+ * 有效关键点和有限幅度，避免用户站立时的深度噪声带来脚底漂移。
+ */
+function applyLegChainPose(side, chain, shoulderWidth, alpha) {
+  if (!chain) return
+  const isLeft = side === 'left'
+  const upperName = isLeft ? 'leftUpperLeg' : 'rightUpperLeg'
+  const lowerName = isLeft ? 'leftLowerLeg' : 'rightLowerLeg'
+  const footName = isLeft ? 'leftFoot' : 'rightFoot'
+  const upperBone = getBone(upperName)
+  const lowerBone = getBone(lowerName)
+  const footBone = getBone(footName)
+  const upperBase = baseBoneRotations.get(upperName)
+  const lowerBase = baseBoneRotations.get(lowerName)
+  const footBase = baseBoneRotations.get(footName)
+  if (!upperBone || !lowerBone || !upperBase || !lowerBase) return
+
+  const upperAngle = Math.atan2(chain.knee.y - chain.hip.y, chain.knee.x - chain.hip.x)
+  const lowerAngle = Math.atan2(chain.ankle.y - chain.knee.y, chain.ankle.x - chain.knee.x)
+  const restAngle = -Math.PI / 2
+  const upperDelta = THREE.MathUtils.clamp(angleDelta(upperAngle, restAngle) * .64, -1.12, 1.12)
+  // 小腿角度是相对上腿的局部角度，正负都允许但限制在合理屈膝范围。
+  const kneeDelta = THREE.MathUtils.clamp(angleDelta(lowerAngle, upperAngle) * .72, -1.58, 1.58)
+
+  const upperLength = Math.max(pointDistance(chain.hip, chain.knee), shoulderWidth * .4)
+  const lowerLength = Math.max(pointDistance(chain.knee, chain.ankle), shoulderWidth * .32)
+  const upperDepth = THREE.MathUtils.clamp(
+    (chain.knee.z - chain.hip.z) / Math.max(upperLength, .08),
+    -.65,
+    .65
+  )
+  const lowerDepth = THREE.MathUtils.clamp(
+    (chain.ankle.z - chain.knee.z) / Math.max(lowerLength, .08),
+    -.65,
+    .65
+  )
+  const confidenceScale = chain.ankleEstimated ? .58 : .9
+  const depthUpper = THREE.MathUtils.clamp(upperDepth * .32 * confidenceScale, -.34, .34)
+  const depthLower = THREE.MathUtils.clamp(lowerDepth * .42 * confidenceScale, -.42, .42)
+
+  const upperTarget = upperBase.clone()
+  upperTarget.z += upperDelta
+  upperTarget.y += depthUpper
+  smoothBoneRotation(upperBone, upperTarget, alpha)
+
+  const lowerTarget = lowerBase.clone()
+  lowerTarget.z += kneeDelta
+  lowerTarget.y += depthLower
+  smoothBoneRotation(lowerBone, lowerTarget, alpha)
+
+  if (footBone && footBase) {
+    const footAngle = Math.atan2(chain.toe.y - chain.ankle.y, chain.toe.x - chain.ankle.x)
+    const footDelta = THREE.MathUtils.clamp(angleDelta(footAngle, lowerAngle) * .38, -.58, .58)
+    const footDepth = THREE.MathUtils.clamp(
+      ((chain.toe.z - chain.ankle.z) / Math.max(shoulderWidth, .08)) * .28,
+      -.28,
+      .28
+    ) * (chain.toeEstimated ? .45 : .8)
+    const footTarget = footBase.clone()
+    footTarget.z += footDelta
+    footTarget.y += footDepth
+    smoothBoneRotation(footBone, footTarget, alpha * .82)
+  }
 }
 
 function angleDelta(current, rest) {
@@ -309,6 +477,8 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
 function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   if (!props.motionActive || pose.length < 29 || !vrm) {
+    resetLegTrackers()
+    poseDepthReference = null
     if (props.motionActive && vrm) restoreBonePose(delta)
     if (vrm) {
       vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, alpha)
@@ -329,6 +499,8 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const leftHip = posePoint(23, pose)
   const rightHip = posePoint(24, pose)
   if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
+    resetLegTrackers()
+    poseDepthReference = null
     return
   }
 
@@ -360,10 +532,10 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   applyLimbRotation('leftLowerArm', 13, 15, Math.PI, .72, 1.35, alpha, pose)
   applyLimbRotation('rightUpperArm', 12, 14, 0, .72, 1.35, alpha, pose)
   applyLimbRotation('rightLowerArm', 14, 16, 0, .72, 1.35, alpha, pose)
-  applyLimbRotation('leftUpperLeg', 23, 25, -Math.PI / 2, .55, .95, alpha, pose)
-  applyLimbRotation('leftLowerLeg', 25, 27, -Math.PI / 2, .55, .95, alpha, pose)
-  applyLimbRotation('rightUpperLeg', 24, 26, -Math.PI / 2, .55, .95, alpha, pose)
-  applyLimbRotation('rightLowerLeg', 26, 28, -Math.PI / 2, .55, .95, alpha, pose)
+  const leftLeg = resolveLegChain('left', delta, shoulderWidth, pose)
+  const rightLeg = resolveLegChain('right', delta, shoulderWidth, pose)
+  applyLegChainPose('left', leftLeg, shoulderWidth, alpha)
+  applyLegChainPose('right', rightLeg, shoulderWidth, alpha)
 
   // 普通抬手继续使用通用骨段角度；腕部向躯干中心收拢时，覆盖为“肩-肘-腕
   // 相对折叠 + 深度”的胸前解算，覆盖双手合十、抱臂和手掌贴胸等动作。
@@ -377,7 +549,11 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const centerX = (hipMid.x + shoulderMid.x) / 2
   const centerZ = (Number(leftHip.z) + Number(rightHip.z)) / 2
   const targetX = baseSceneX + THREE.MathUtils.clamp((centerX - .5) * .42, -.18, .18)
-  const targetZ = baseSceneZ + THREE.MathUtils.clamp(-centerZ * .16, -.08, .08)
+  // 以进入老师介入状态时的髋部深度为零点，只表达前后移动，不把
+  // MediaPipe 的绝对 z 偏置当成场景位移；这样站立时不会缓慢漂移。
+  if (poseDepthReference === null) poseDepthReference = centerZ
+  const relativeDepth = centerZ - poseDepthReference
+  const targetZ = baseSceneZ + THREE.MathUtils.clamp(-relativeDepth * .16, -.06, .06)
   vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, targetX, alpha)
   vrm.scene.position.z = THREE.MathUtils.lerp(vrm.scene.position.z, targetZ, alpha)
 }
