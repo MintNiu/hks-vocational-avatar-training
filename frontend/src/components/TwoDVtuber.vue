@@ -1,5 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { claspTarget, getPosePoint, mapRelative, midpoint3, solveTwoBone } from '../motion/poseRetargeting.js'
 
 const props = defineProps({
   speaking: { type: Boolean, default: false },
@@ -17,7 +18,9 @@ const smoothedAngles = new Map()
 function point(index, width, height, minVisibility = .38) {
   const item = props.pose?.[index]
   if (!item || (item.visibility ?? 1) < minVisibility) return null
-  return { x: (1 - item.x) * width, y: item.y * height, z: Number(item.z) || 0 }
+  const normalized = getPosePoint(props.pose, index, minVisibility)
+  if (!normalized) return null
+  return { x: (.5 + normalized.x) * width, y: (.5 - normalized.y * (Number(item.aspect) || 16 / 9)) * height, z: normalized.z }
 }
 
 function limbAngle(start, end, width, height, fallback) {
@@ -109,6 +112,65 @@ function drawLimb(ctx, start, length, angle, width, color, highlight) {
   ctx.restore()
 }
 
+function mapTeacherTarget(sourcePoint, sourceAnchor, modelAnchor, sourceWidth, modelWidth, width, height) {
+  if (!sourcePoint || !sourceAnchor) return null
+  const relative = mapRelative(sourcePoint, sourceAnchor, sourceWidth, modelWidth)
+  if (!relative) return null
+  return { x: modelAnchor.x + relative.x, y: modelAnchor.y - relative.y, z: relative.z }
+}
+
+function teacherArmChain(side, width, height, leftShoulder, rightShoulder, sharedTarget = null) {
+  const isLeft = side === 'left'
+  const shoulder = point(isLeft ? 11 : 12, width, height)
+  const elbow = point(isLeft ? 13 : 14, width, height, .22)
+  const wrist = point(isLeft ? 15 : 16, width, height, .18)
+  const left = point(11, width, height)
+  const right = point(12, width, height)
+  if (!shoulder || !elbow || !left || !right) return null
+  const center = midpoint3(left, right)
+  const sourceWidth = Math.max(Math.hypot(right.x - left.x, right.y - left.y), 10)
+  const modelShoulder = side === 'left' ? leftShoulder : rightShoulder
+  const target = sharedTarget || wrist || {
+    x: elbow.x + (elbow.x - shoulder.x) * .9,
+    y: elbow.y + (elbow.y - shoulder.y) * .9,
+    z: elbow.z + (elbow.z - shoulder.z) * .9
+  }
+  const mappedElbow = mapTeacherTarget(elbow, shoulder, modelShoulder, sourceWidth, 78, width, height)
+  const mappedTarget = mapTeacherTarget(target, shoulder, modelShoulder, sourceWidth, 78, width, height)
+  if (!mappedElbow || !mappedTarget) return null
+  const solved = solveTwoBone(modelShoulder, mappedTarget, 49, 40, {
+    x: mappedElbow.x - modelShoulder.x,
+    y: mappedElbow.y - modelShoulder.y,
+    z: mappedElbow.z - modelShoulder.z
+  })
+  return solved ? { start: modelShoulder, elbow: solved.elbow, wrist: solved.wrist } : null
+}
+
+function teacherLegChain(side, width, height, modelHip) {
+  const isLeft = side === 'left'
+  const hip = point(isLeft ? 23 : 24, width, height, .28)
+  const knee = point(isLeft ? 25 : 26, width, height, .24)
+  const ankle = point(isLeft ? 27 : 28, width, height, .18)
+  if (!hip || !knee) return null
+  const left = point(11, width, height)
+  const right = point(12, width, height)
+  if (!left || !right) return null
+  const sourceWidth = Math.max(Math.hypot(right.x - left.x, right.y - left.y), 10)
+  const mappedKnee = mapTeacherTarget(knee, hip, modelHip, sourceWidth, 50, width, height)
+  const mappedAnkle = mapTeacherTarget(ankle || {
+    x: knee.x + (knee.x - hip.x) * .75,
+    y: knee.y + (knee.y - hip.y) * .75,
+    z: knee.z
+  }, hip, modelHip, sourceWidth, 50, width, height)
+  if (!mappedKnee || !mappedAnkle) return null
+  const solved = solveTwoBone(modelHip, mappedAnkle, 20, 20, {
+    x: mappedKnee.x - modelHip.x,
+    y: mappedKnee.y - modelHip.y,
+    z: mappedKnee.z - modelHip.z
+  })
+  return solved ? { hip: modelHip, knee: solved.elbow, ankle: solved.wrist } : null
+}
+
 function drawFrame(timestamp) {
   animationFrame = window.requestAnimationFrame(drawFrame)
   if (!context || !canvasRef.value) return
@@ -144,6 +206,22 @@ function drawFrame(timestamp) {
   const shoulderY = 158 + breath
   const leftShoulder = { x: cx - 39, y: shoulderY }
   const rightShoulder = { x: cx + 39, y: shoulderY }
+  const sourceLeftShoulder = getPosePoint(props.pose, 11, .3)
+  const sourceRightShoulder = getPosePoint(props.pose, 12, .3)
+  const sourceLeftWrist = getPosePoint(props.pose, 15, .18)
+  const sourceRightWrist = getPosePoint(props.pose, 16, .18)
+  const sourceShoulderMid = midpoint3(sourceLeftShoulder, sourceRightShoulder)
+  const sourceWidth = sourceLeftShoulder && sourceRightShoulder
+    ? Math.max(Math.hypot(sourceRightShoulder.x - sourceLeftShoulder.x, sourceRightShoulder.y - sourceLeftShoulder.y), .08)
+    : 0
+  const clasp = props.motionActive && sourceShoulderMid && sourceWidth
+    ? claspTarget(sourceLeftWrist, sourceRightWrist, sourceShoulderMid, sourceWidth)
+    : null
+  const sharedTarget = clasp?.point
+    ? { x: (.5 + clasp.point.x) * width, y: (.5 - clasp.point.y * (Number(props.pose?.[15]?.aspect) || 16 / 9)) * height, z: clasp.point.z }
+    : null
+  const leftArmChain = props.motionActive ? teacherArmChain('left', width, height, leftShoulder, rightShoulder, sharedTarget) : null
+  const rightArmChain = props.motionActive ? teacherArmChain('right', width, height, leftShoulder, rightShoulder, sharedTarget) : null
   const teacherLeftUpper = limbAngle(11, 13, width, height, Math.PI * .65)
   const teacherLeftLower = limbAngle(13, 15, width, height, Math.PI * .45)
   const teacherRightUpper = limbAngle(12, 14, width, height, Math.PI * .35)
@@ -210,21 +288,45 @@ function drawFrame(timestamp) {
   // 把双腿收进 250px 画布的可视区域，路演时能直接看到步态变化。
   const leftHip = { x: cx - 25, y: 202 }
   const rightHip = { x: cx + 25, y: 202 }
-  drawLimb(context, leftHip, 20, leftUpperLeg, 14, '#172f5b', '#5c83c7')
-  const leftKnee = { x: leftHip.x + Math.cos(leftUpperLeg) * 19, y: leftHip.y + Math.sin(leftUpperLeg) * 19 }
-  const leftAnkle = { x: leftKnee.x + Math.cos(leftLowerLeg) * 19, y: leftKnee.y + Math.sin(leftLowerLeg) * 19 }
-  drawLimb(context, leftKnee, 20, leftLowerLeg, 12, '#1a396b', '#7a9df0')
-  drawLimb(context, leftAnkle, 12, leftFoot, 10, '#182d55', '#86b4ff')
-  drawLimb(context, rightHip, 20, rightUpperLeg, 14, '#172f5b', '#5c83c7')
-  const rightKnee = { x: rightHip.x + Math.cos(rightUpperLeg) * 19, y: rightHip.y + Math.sin(rightUpperLeg) * 19 }
-  const rightAnkle = { x: rightKnee.x + Math.cos(rightLowerLeg) * 19, y: rightKnee.y + Math.sin(rightLowerLeg) * 19 }
-  drawLimb(context, rightKnee, 20, rightLowerLeg, 12, '#1a396b', '#7a9df0')
-  drawLimb(context, rightAnkle, 12, rightFoot, 10, '#182d55', '#86b4ff')
+  const leftLegChain = props.motionActive ? teacherLegChain('left', width, height, leftHip) : null
+  const rightLegChain = props.motionActive ? teacherLegChain('right', width, height, rightHip) : null
+  if (leftLegChain) {
+    drawLimb(context, leftLegChain.hip, 20, Math.atan2(leftLegChain.knee.y - leftLegChain.hip.y, leftLegChain.knee.x - leftLegChain.hip.x), 14, '#172f5b', '#5c83c7')
+    drawLimb(context, leftLegChain.knee, 20, Math.atan2(leftLegChain.ankle.y - leftLegChain.knee.y, leftLegChain.ankle.x - leftLegChain.knee.x), 12, '#1a396b', '#7a9df0')
+    drawLimb(context, leftLegChain.ankle, 12, leftFoot, 10, '#182d55', '#86b4ff')
+  } else {
+    drawLimb(context, leftHip, 20, leftUpperLeg, 14, '#172f5b', '#5c83c7')
+    const leftKnee = { x: leftHip.x + Math.cos(leftUpperLeg) * 19, y: leftHip.y + Math.sin(leftUpperLeg) * 19 }
+    const leftAnkle = { x: leftKnee.x + Math.cos(leftLowerLeg) * 19, y: leftKnee.y + Math.sin(leftLowerLeg) * 19 }
+    drawLimb(context, leftKnee, 20, leftLowerLeg, 12, '#1a396b', '#7a9df0')
+    drawLimb(context, leftAnkle, 12, leftFoot, 10, '#182d55', '#86b4ff')
+  }
+  if (rightLegChain) {
+    drawLimb(context, rightLegChain.hip, 20, Math.atan2(rightLegChain.knee.y - rightLegChain.hip.y, rightLegChain.knee.x - rightLegChain.hip.x), 14, '#172f5b', '#5c83c7')
+    drawLimb(context, rightLegChain.knee, 20, Math.atan2(rightLegChain.ankle.y - rightLegChain.knee.y, rightLegChain.ankle.x - rightLegChain.knee.x), 12, '#1a396b', '#7a9df0')
+    drawLimb(context, rightLegChain.ankle, 12, rightFoot, 10, '#182d55', '#86b4ff')
+  } else {
+    drawLimb(context, rightHip, 20, rightUpperLeg, 14, '#172f5b', '#5c83c7')
+    const rightKnee = { x: rightHip.x + Math.cos(rightUpperLeg) * 19, y: rightHip.y + Math.sin(rightUpperLeg) * 19 }
+    const rightAnkle = { x: rightKnee.x + Math.cos(rightLowerLeg) * 19, y: rightKnee.y + Math.sin(rightLowerLeg) * 19 }
+    drawLimb(context, rightKnee, 20, rightLowerLeg, 12, '#1a396b', '#7a9df0')
+    drawLimb(context, rightAnkle, 12, rightFoot, 10, '#182d55', '#86b4ff')
+  }
 
-  drawLimb(context, leftShoulder, 49, leftUpper, 20, '#1a4b7e', '#67dce0')
-  drawLimb(context, { x: leftShoulder.x + Math.cos(leftUpper) * 45, y: leftShoulder.y + Math.sin(leftUpper) * 45 }, 40, leftLower, 17, '#234c8a', '#7f9bff')
-  drawLimb(context, rightShoulder, 49, rightUpper, 20, '#1a4b7e', '#67dce0')
-  drawLimb(context, { x: rightShoulder.x + Math.cos(rightUpper) * 45, y: rightShoulder.y + Math.sin(rightUpper) * 45 }, 40, rightLower, 17, '#234c8a', '#7f9bff')
+  if (leftArmChain) {
+    drawLimb(context, leftArmChain.start, Math.hypot(leftArmChain.elbow.x - leftArmChain.start.x, leftArmChain.elbow.y - leftArmChain.start.y), Math.atan2(leftArmChain.elbow.y - leftArmChain.start.y, leftArmChain.elbow.x - leftArmChain.start.x), 20, '#1a4b7e', '#67dce0')
+    drawLimb(context, leftArmChain.elbow, Math.hypot(leftArmChain.wrist.x - leftArmChain.elbow.x, leftArmChain.wrist.y - leftArmChain.elbow.y), Math.atan2(leftArmChain.wrist.y - leftArmChain.elbow.y, leftArmChain.wrist.x - leftArmChain.elbow.x), 17, '#234c8a', '#7f9bff')
+  } else {
+    drawLimb(context, leftShoulder, 49, leftUpper, 20, '#1a4b7e', '#67dce0')
+    drawLimb(context, { x: leftShoulder.x + Math.cos(leftUpper) * 45, y: leftShoulder.y + Math.sin(leftUpper) * 45 }, 40, leftLower, 17, '#234c8a', '#7f9bff')
+  }
+  if (rightArmChain) {
+    drawLimb(context, rightArmChain.start, Math.hypot(rightArmChain.elbow.x - rightArmChain.start.x, rightArmChain.elbow.y - rightArmChain.start.y), Math.atan2(rightArmChain.elbow.y - rightArmChain.start.y, rightArmChain.elbow.x - rightArmChain.start.x), 20, '#1a4b7e', '#67dce0')
+    drawLimb(context, rightArmChain.elbow, Math.hypot(rightArmChain.wrist.x - rightArmChain.elbow.x, rightArmChain.wrist.y - rightArmChain.elbow.y), Math.atan2(rightArmChain.wrist.y - rightArmChain.elbow.y, rightArmChain.wrist.x - rightArmChain.elbow.x), 17, '#234c8a', '#7f9bff')
+  } else {
+    drawLimb(context, rightShoulder, 49, rightUpper, 20, '#1a4b7e', '#67dce0')
+    drawLimb(context, { x: rightShoulder.x + Math.cos(rightUpper) * 45, y: rightShoulder.y + Math.sin(rightUpper) * 45 }, 40, rightLower, 17, '#234c8a', '#7f9bff')
+  }
 
   // 脖子和脸。老师介入时，头部倾角也跟随关键点轻微变化。
   context.save()

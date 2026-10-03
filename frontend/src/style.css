@@ -89,6 +89,39 @@ textarea::placeholder { color: #b4b8c5; }
 .send-button span { margin-left: 12px; font-size: 15px; }
 .send-button:disabled, .finish-button:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
 .error-text { margin-top: 8px; color: #d66868; font-size: 11px; }
+/* 提示挂载到 body，不占聊天布局，也不被主内容容器的变换/滚动限制。 */
+.service-toast {
+  position: fixed;
+  z-index: 3000;
+  top: max(22px, env(safe-area-inset-top));
+  right: max(24px, env(safe-area-inset-right));
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: min(400px, calc(100vw - 32px));
+  padding: 15px 14px 15px 16px;
+  border: 1px solid rgba(255, 155, 174, .3);
+  border-radius: 14px;
+  color: #f8e6eb;
+  background: rgba(22, 30, 47, .97);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .35);
+  backdrop-filter: blur(16px);
+}
+.service-toast-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; color: #ffadbe; background: rgba(255, 155, 174, .12); font-size: 13px; font-weight: 700; }
+.service-toast-copy { display: grid; gap: 5px; min-width: 0; flex: 1; }
+.service-toast-copy strong { font-size: 13px; line-height: 1.55; font-weight: 600; overflow-wrap: anywhere; }
+.service-toast-copy small { color: #a7b6cc; font-size: 11px; line-height: 1.5; }
+.service-toast-dismiss { display: grid; place-items: center; width: 28px; height: 28px; margin: -3px -3px 0 0; flex: 0 0 28px; border: 0; border-radius: 7px; color: #a7b6cc; background: transparent; font-size: 21px; line-height: 1; }
+.service-toast-dismiss:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+.service-toast-dismiss:focus-visible, .session-retry-button:focus-visible { outline: 2px solid #66efe6; outline-offset: 3px; }
+.service-toast-enter-active, .service-toast-leave-active { transition: opacity .18s ease, transform .18s ease; }
+.service-toast-enter-from, .service-toast-leave-to { opacity: 0; transform: translateY(-8px); }
+.session-retry-button { border: 0; padding: 5px 2px; color: #ffb1c2; background: transparent; font-size: 11px; text-decoration: underline; text-underline-offset: 4px; }
+.session-retry-button:disabled { opacity: .5; cursor: wait; }
+.status-pill.is-unavailable { color: #ffb1c2; }
+.status-pill.is-unavailable b { background: #ff9bae; box-shadow: none; }
+@media (max-width: 520px) { .service-toast { top: max(12px, env(safe-area-inset-top)); right: 16px; } }
+@media (prefers-reduced-motion: reduce) { .service-toast-enter-active, .service-toast-leave-active { transition: none; } }
 .insight-column { display: flex; flex-direction: column; gap: 14px; }
 .panel-card { padding: 17px; border: 1px solid #ebedf4; border-radius: 15px; background: #fff; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; color: #6f7585; font-size: 11px; font-weight: 700; }

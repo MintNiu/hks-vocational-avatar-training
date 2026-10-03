@@ -95,6 +95,11 @@ function emitMotionEvent(eventType, label) {
   })
 }
 
+/**
+ * 将 MediaPipe 的归一化坐标投影到 video 元素真正绘制的矩形。
+ * 小预览使用 cover，大预览使用 contain；直接把 x/y 乘容器宽高会
+ * 在裁剪或留黑边时造成骨架与人物错位。
+ */
 function drawSkeleton(canvas, landmarks, mirror = true) {
   if (!canvas) return
   const container = canvas.parentElement
@@ -112,10 +117,26 @@ function drawSkeleton(canvas, landmarks, mirror = true) {
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
   context.clearRect(0, 0, width, height)
   if (!landmarks?.length) return
+  const video = container?.querySelector('video')
+  const sourceWidth = video?.videoWidth || 16
+  const sourceHeight = video?.videoHeight || 9
+  const fit = video && getComputedStyle(video).objectFit === 'cover' ? 'cover' : 'contain'
+  const scale = fit === 'cover'
+    ? Math.max(width / sourceWidth, height / sourceHeight)
+    : Math.min(width / sourceWidth, height / sourceHeight)
+  const renderedWidth = sourceWidth * scale
+  const renderedHeight = sourceHeight * scale
+  const offsetX = (width - renderedWidth) / 2
+  const offsetY = (height - renderedHeight) / 2
   const point = index => {
     const item = landmarks[index]
     if (!item || item.visibility < .38) return null
-    return { x: (mirror ? 1 - item.x : item.x) * width, y: item.y * height }
+    const sourceX = clamp(finite(item.x), 0, 1) * sourceWidth
+    const sourceY = clamp(finite(item.y), 0, 1) * sourceHeight
+    let x = offsetX + sourceX * scale
+    const y = offsetY + sourceY * scale
+    if (mirror) x = width - x
+    return { x, y }
   }
   context.lineWidth = Math.max(1.2, width / 95)
   context.lineCap = 'round'
@@ -161,7 +182,7 @@ function finite(value, fallback = 0) {
  * 左右骨骼与坐标轴，避免预览画面镜像后造成左右肢体错配。
  * 置信度高的点响应更快，置信度低的点适当平滑，兼顾动作跟手和稳定性。
  */
-function normalizePose(landmarks) {
+function normalizePose(landmarks, worldLandmarks = []) {
   return landmarks.map((point, index) => {
     const previous = stablePose[index]
     const visibility = clamp(
@@ -173,7 +194,21 @@ function normalizePose(landmarks) {
       x: clamp(finite(point?.x), 0, 1),
       y: clamp(finite(point?.y), 0, 1),
       z: finite(point?.z),
-      visibility
+      visibility,
+      // 保留采集画面的宽高比，数字人侧可据此修正横纵尺度。
+      aspect: videoRef.value?.videoWidth && videoRef.value?.videoHeight
+        ? videoRef.value.videoWidth / videoRef.value.videoHeight
+        : 16 / 9,
+      // worldLandmarks 使用 hip-centered meter 坐标；没有该字段时保持 null，
+      // 以便下游区分“没有深度数据”和 z=0。
+      world: worldLandmarks[index]
+        ? {
+            x: finite(worldLandmarks[index].x),
+            y: finite(worldLandmarks[index].y),
+            z: finite(worldLandmarks[index].z),
+            visibility: clamp(finite(worldLandmarks[index].visibility, visibility), 0, 1)
+          }
+        : null
     }
     if (!previous) return source
 
@@ -183,7 +218,16 @@ function normalizePose(landmarks) {
       x: previous.x + (source.x - previous.x) * alpha,
       y: previous.y + (source.y - previous.y) * alpha,
       z: previous.z + (source.z - previous.z) * alpha,
-      visibility: previous.visibility + (source.visibility - previous.visibility) * 0.65
+      visibility: previous.visibility + (source.visibility - previous.visibility) * 0.65,
+      aspect: source.aspect,
+      world: source.world
+        ? {
+            x: finite(previous.world?.x, source.world.x) + (source.world.x - finite(previous.world?.x, source.world.x)) * alpha,
+            y: finite(previous.world?.y, source.world.y) + (source.world.y - finite(previous.world?.y, source.world.y)) * alpha,
+            z: finite(previous.world?.z, source.world.z) + (source.world.z - finite(previous.world?.z, source.world.z)) * alpha,
+            visibility: source.world.visibility
+          }
+        : null
     }
   })
 }
@@ -287,7 +331,7 @@ function handlePoseResult(results) {
   }
   poseState.value = 'tracking'
   motionEventText.value = ''
-  latestPose = normalizePose(landmarks)
+  latestPose = normalizePose(landmarks, results?.poseWorldLandmarks || [])
   stablePose = latestPose.map(point => ({ ...point }))
   stablePoseAt = performance.now()
   refreshSkeleton(latestPose)

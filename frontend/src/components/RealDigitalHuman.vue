@@ -1,6 +1,15 @@
 <script setup>
 import * as THREE from 'three'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  claspTarget,
+  distance3,
+  getPosePoint,
+  mapRelative,
+  midpoint3,
+  solveTwoBone,
+  vectorToObject
+} from '../motion/poseRetargeting.js'
 
 const props = defineProps({
   speaking: { type: Boolean, default: false },
@@ -40,7 +49,7 @@ const baseJointRotations = new Map()
 let baseHumanX = 0
 let baseHumanZ = 0
 // 胸前手势的权重单独做时间平滑，避免腕部置信度在胸口遮挡时让前臂来回弹动。
-const chestGestureBlend = { left: 0, right: 0 }
+const chestGestureBlend = { left: 0, right: 0, clasp: 0 }
 // 腿部采用“髋-膝-踝-脚尖”四点链路。即使脚踝或脚尖短时被遮挡，
 // 也保留上一帧的目标角度，避免数字人腿脚瞬间回到站立姿态。
 const legPoseState = {
@@ -354,7 +363,7 @@ function chestGestureFor(side, center, pose = smoothedPose) {
   const wrist = posePoint(wristIndex, pose)
   if (!shoulder || !elbow) {
     chestGestureBlend[side] *= .82
-    return { blend: chestGestureBlend[side], forward: 0, cross: 0, relative: 0, valid: false }
+    return { blend: chestGestureBlend[side], forward: 0, cross: 0, relative: 0, upperAngle: 0, elbow: null, target: null, valid: false }
   }
 
   const width = center.shoulderWidth
@@ -398,7 +407,59 @@ function chestGestureFor(side, center, pose = smoothedPose) {
     forward: clamp(blend * (.34 + depthForward * .66), 0, 1),
     cross: handOffset,
     relative: angleDelta(chestAngle, upperAngle),
+    upperAngle,
+    elbow,
+    target,
     valid: true
+  }
+}
+
+function resolveClaspTarget(leftGesture, rightGesture, center) {
+  if (!leftGesture?.target || !rightGesture?.target) {
+    chestGestureBlend.clasp *= .82
+    return null
+  }
+  const left = leftGesture.target
+  const right = rightGesture.target
+  const midpoint = {
+    x: (left.x + right.x) / 2,
+    y: (left.y + right.y) / 2,
+    z: Math.min(left.z, right.z) - .035
+  }
+  const gap = Math.hypot(right.x - left.x, right.y - left.y) / center.shoulderWidth
+  const chestY = THREE.MathUtils.lerp(center.shoulder.y, center.hip.y, .42)
+  const centerDistance = Math.hypot(
+    (midpoint.x - center.shoulder.x) / center.shoulderWidth,
+    (midpoint.y - chestY) / center.shoulderWidth
+  )
+  const gather = clamp(1 - gap / .68, 0, 1)
+  const proximity = clamp(1 - centerDistance / .72, 0, 1)
+  const vertical = clamp(1 - Math.abs(midpoint.y - chestY) / Math.max(center.shoulderWidth * .72, .08), 0, 1)
+  const targetBlend = clamp(gather * (.62 + proximity * .22) * vertical, 0, 1)
+  const previous = chestGestureBlend.clasp
+  chestGestureBlend.clasp = previous + (targetBlend - previous) * (targetBlend > previous ? .28 : .16)
+  if (chestGestureBlend.clasp < .08) return null
+  const pull = chestGestureBlend.clasp * .32
+  return {
+    blend: chestGestureBlend.clasp,
+    point: {
+      x: THREE.MathUtils.lerp(midpoint.x, center.shoulder.x, pull),
+      y: THREE.MathUtils.lerp(midpoint.y, chestY, pull),
+      z: midpoint.z
+    }
+  }
+}
+
+function gestureToTarget(gesture, target) {
+  if (!gesture?.elbow || !Number.isFinite(gesture.upperAngle) || !target?.point) return gesture
+  const relative = angleDelta(
+    Math.atan2(target.point.y - gesture.elbow.y, target.point.x - gesture.elbow.x),
+    gesture.upperAngle
+  )
+  return {
+    ...gesture,
+    relative,
+    cross: clamp((target.point.x - gesture.elbow.x) / .25, -1, 1)
   }
 }
 
@@ -570,6 +631,147 @@ function applyChestPoseLimb(object, relativeAngle, gesture, alpha) {
   }, alpha)
 }
 
+// ------------------------- 老师动作重定向 -------------------------
+// 真人模式是程序化骨架，直接用“目标关节位置”解算两骨骼链，比把屏幕角度
+// 分别写进父子 Euler 更可靠：父骨骼转动后，子骨骼仍然指向同一个目标。
+const REAL_SHOULDER_WIDTH = 1.36
+const REAL_SHOULDER_Y = 1.26
+const REAL_HIP_Y = .05
+const REAL_UPPER_ARM = .56
+const REAL_LOWER_ARM = .53
+const REAL_UPPER_LEG = .44
+const REAL_LOWER_LEG = .47
+const LIMB_AXIS = new THREE.Vector3(0, -1, 0)
+
+function realSourcePoint(pose, index, minVisibility = .3) {
+  return getPosePoint(pose, index, minVisibility)
+}
+
+function realCenter(pose) {
+  const leftShoulder = realSourcePoint(pose, 11)
+  const rightShoulder = realSourcePoint(pose, 12)
+  const leftHip = realSourcePoint(pose, 23)
+  const rightHip = realSourcePoint(pose, 24)
+  if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return null
+  return {
+    leftShoulder,
+    rightShoulder,
+    leftHip,
+    rightHip,
+    shoulder: midpoint3(leftShoulder, rightShoulder),
+    hip: midpoint3(leftHip, rightHip),
+    width: Math.max(distance3(leftShoulder, rightShoulder), .08)
+  }
+}
+
+function mapFromAnchor(point, sourceAnchor, modelAnchor, width) {
+  const relative = mapRelative(point, sourceAnchor, width, REAL_SHOULDER_WIDTH)
+  if (!relative) return null
+  return {
+    x: modelAnchor.x + relative.x,
+    y: modelAnchor.y + relative.y,
+    z: modelAnchor.z + relative.z
+  }
+}
+
+function smoothGroupDirection(group, direction, alpha) {
+  if (!group || !direction) return
+  const target = new THREE.Quaternion().setFromUnitVectors(LIMB_AXIS, vectorToObject(direction).normalize())
+  group.quaternion.slerp(target, alpha)
+}
+
+function setRealTwoBone(upper, lower, start, target, elbowHint, upperLength, lowerLength, alpha) {
+  if (!upper || !lower || !start || !target) return
+  const pole = elbowHint
+    ? { x: elbowHint.x - start.x, y: elbowHint.y - start.y, z: elbowHint.z - start.z }
+    : { x: 0, y: 0, z: 1 }
+  const solved = solveTwoBone(start, target, upperLength, lowerLength, pole)
+  if (!solved) return
+  smoothGroupDirection(upper, solved.upperDirection, alpha)
+  // lower 是 upper 的子节点。转换到 upper 的局部空间后再写入下段，不能把
+  // worldAngle 直接当作 child Euler，否则父臂抬起时小臂会重复旋转。
+  const upperInverse = upper.quaternion.clone().invert()
+  const lowerDirection = vectorToObject(solved.lowerDirection).applyQuaternion(upperInverse)
+  smoothGroupDirection(lower, lowerDirection, alpha)
+}
+
+function applyRealArm(side, pose, center, sharedTarget, alpha) {
+  const isLeft = side === 'left'
+  const shoulderIndex = isLeft ? 11 : 12
+  const elbowIndex = isLeft ? 13 : 14
+  const wristIndex = isLeft ? 15 : 16
+  const shoulder = realSourcePoint(pose, shoulderIndex)
+  const elbow = realSourcePoint(pose, elbowIndex, .22)
+  if (!shoulder || !elbow) return
+  const wrist = realSourcePoint(pose, wristIndex, .18)
+  const targetSource = sharedTarget?.point || wrist || {
+    x: elbow.x + (elbow.x - shoulder.x) * .92,
+    y: elbow.y + (elbow.y - shoulder.y) * .92,
+    z: elbow.z + (elbow.z - shoulder.z) * .92
+  }
+  const modelShoulder = { x: isLeft ? -.68 : .68, y: REAL_SHOULDER_Y, z: 0 }
+  const modelElbow = mapFromAnchor(elbow, shoulder, modelShoulder, center.width)
+  const modelTarget = mapFromAnchor(targetSource, shoulder, modelShoulder, center.width)
+  const upper = isLeft ? leftUpperArm : rightUpperArm
+  const lower = isLeft ? leftLowerArm : rightLowerArm
+  setRealTwoBone(upper, lower, modelShoulder, modelTarget, modelElbow, REAL_UPPER_ARM, REAL_LOWER_ARM, alpha)
+}
+
+function applyRealLeg(side, pose, center, alpha) {
+  const isLeft = side === 'left'
+  const hipIndex = isLeft ? 23 : 24
+  const kneeIndex = isLeft ? 25 : 26
+  const ankleIndex = isLeft ? 27 : 28
+  const toeIndex = isLeft ? 31 : 32
+  const hip = realSourcePoint(pose, hipIndex, .28)
+  const knee = realSourcePoint(pose, kneeIndex, .24)
+  if (!hip || !knee) return
+  const ankle = realSourcePoint(pose, ankleIndex, .18)
+  const toe = realSourcePoint(pose, toeIndex, .16)
+  const modelHip = { x: isLeft ? -.29 : .29, y: REAL_HIP_Y, z: 0 }
+  const modelKnee = mapFromAnchor(knee, hip, modelHip, center.width)
+  const modelAnkle = mapFromAnchor(ankle || {
+    x: knee.x + (knee.x - hip.x) * .75,
+    y: knee.y + (knee.y - hip.y) * .75,
+    z: knee.z + (knee.z - hip.z) * .25
+  }, hip, modelHip, center.width)
+  const upper = isLeft ? leftLeg : rightLeg
+  const lower = isLeft ? leftLowerLeg : rightLowerLeg
+  const foot = isLeft ? leftFoot : rightFoot
+  setRealTwoBone(upper, lower, modelHip, modelAnkle, modelKnee, REAL_UPPER_LEG, REAL_LOWER_LEG, alpha)
+  if (toe) {
+    const modelToe = mapFromAnchor(toe, hip, modelHip, center.width)
+    const lowerInverse = lower.quaternion.clone().invert()
+    const footDirection = vectorToObject({ x: modelToe.x - modelAnkle.x, y: modelToe.y - modelAnkle.y, z: modelToe.z - modelAnkle.z })
+      .applyQuaternion(upper.quaternion).applyQuaternion(lowerInverse)
+    smoothGroupDirection(foot, footDirection, alpha)
+  }
+}
+
+function applyRealRetarget(pose, delta = 1 / 60) {
+  const center = realCenter(pose)
+  if (!center) return false
+  const alpha = 1 - Math.exp(-15 * Math.max(delta, .001))
+  const leftWrist = realSourcePoint(pose, 15, .18)
+  const rightWrist = realSourcePoint(pose, 16, .18)
+  const shared = claspTarget(leftWrist, rightWrist, center.shoulder, center.width)
+  applyRealArm('left', pose, center, shared, alpha)
+  applyRealArm('right', pose, center, shared, alpha)
+  applyRealLeg('left', pose, center, alpha)
+  applyRealLeg('right', pose, center, alpha)
+
+  const nose = realSourcePoint(pose, 0, .25)
+  const faceBase = baseRotation('face')
+  const humanBase = baseRotation('human')
+  const yaw = nose ? clamp((nose.x - center.shoulder.x) / center.width * .52, -.55, .55) : 0
+  const pitch = nose ? clamp((nose.y - center.shoulder.y) / center.width * .34, -.38, .38) : 0
+  const tilt = clamp(Math.atan2(center.rightShoulder.y - center.leftShoulder.y, center.rightShoulder.x - center.leftShoulder.x), -.55, .55)
+  const lean = clamp((center.shoulder.x - center.hip.x) / center.width * -.22, -.42, .42)
+  dampRotation(faceGroup, { x: faceBase.x + pitch, y: faceBase.y + yaw, z: faceBase.z - tilt * .35 }, alpha)
+  dampRotation(human, { x: humanBase.x, y: humanBase.y, z: humanBase.z + lean }, alpha)
+  return true
+}
+
 /**
  * Return a smooth pulse inside a normalized animation interval.  AI mode uses
  * a short gesture vocabulary instead of mirroring both arms every frame: the
@@ -653,6 +855,21 @@ function applyMotion(elapsed, delta = 1 / 60) {
   const talking = props.speaking
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   const pose = smoothTeacherPose()
+  // 老师介入时直接走统一的目标关节 IK。旧的“先恢复 Euler 再叠加角度”
+  // 会把父子链的弯曲抵消，保留为兼容回退但不再参与正常跟踪。
+  if (props.motionActive && pose.length >= 29 && applyRealRetarget(pose, delta)) {
+    const blink = Math.sin(elapsed * .62) > .996 || Math.sin(elapsed * .62 + 1.7) > .999
+    eyeLeft.scale.y = blink ? .08 : 1
+    eyeRight.scale.y = blink ? .08 : 1
+    const mouthOpen = talking ? .28 + (props.mouthLevel > .02 ? props.mouthLevel * .72 : Math.abs(Math.sin(elapsed * 13)) * .42) : .08
+    mouth.scale.y = mouthOpen
+    if (leftSclera && rightSclera) {
+      leftSclera.scale.y = blink ? .1 : .72
+      rightSclera.scale.y = blink ? .1 : .72
+    }
+    human.position.y = .06 + Math.sin(elapsed * 1.35) * .025
+    return
+  }
   // 每帧先回归基准，再叠加当前目标；所有角度均使用同一阻尼系数，
   // 不再把 20FPS 姿态采样直接写成 60FPS 的骨骼跳变。
   restoreBasePose(alpha)
@@ -668,6 +885,9 @@ function applyMotion(elapsed, delta = 1 / 60) {
       const rightLowerAngle = getRelativeLimbRotation(14, 16, 12, 14, 0, pose)
       const leftChest = chestGestureFor('left', center, pose)
       const rightChest = chestGestureFor('right', center, pose)
+      const claspTarget = resolveClaspTarget(leftChest, rightChest, center)
+      const leftChestTargeted = gestureToTarget(leftChest, claspTarget)
+      const rightChestTargeted = gestureToTarget(rightChest, claspTarget)
       const leftLegChain = legChain('left', pose)
       const rightLegChain = legChain('right', pose)
 
@@ -677,11 +897,11 @@ function applyMotion(elapsed, delta = 1 / 60) {
       applyPoseLimb(rightUpperArm, rightUpperAngle, alpha)
       // 普通抬臂仍使用腕肘的屏幕平面角度；胸前状态会把前臂目标
       // 平滑地拉向胸口，并通过 X/Y 轴补偿 MediaPipe 的前后深度。
-      const leftChestAngle = THREE.MathUtils.lerp(leftLowerAngle, leftChest.relative, leftChest.blend)
-      const rightChestAngle = THREE.MathUtils.lerp(rightLowerAngle, rightChest.relative, rightChest.blend)
-      if (leftChest.blend > .02) applyChestPoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftChestAngle, -1.7, 1.7), leftChest, alpha)
+      const leftChestAngle = THREE.MathUtils.lerp(leftLowerAngle, leftChestTargeted.relative, leftChestTargeted.blend)
+      const rightChestAngle = THREE.MathUtils.lerp(rightLowerAngle, rightChestTargeted.relative, rightChestTargeted.blend)
+      if (leftChestTargeted.blend > .02) applyChestPoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftChestAngle, -1.7, 1.7), leftChestTargeted, alpha)
       else applyRelativePoseLimb(leftLowerArm, THREE.MathUtils.clamp(leftLowerAngle, -1.7, 1.7), alpha)
-      if (rightChest.blend > .02) applyChestPoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightChestAngle, -1.7, 1.7), rightChest, alpha)
+      if (rightChestTargeted.blend > .02) applyChestPoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightChestAngle, -1.7, 1.7), rightChestTargeted, alpha)
       else applyRelativePoseLimb(rightLowerArm, THREE.MathUtils.clamp(rightLowerAngle, -1.7, 1.7), alpha)
       // 腿脚按髋-膝-踝-脚尖链路分段求解：大腿负责抬腿，小腿负责屈膝，
       // 脚掌负责脚尖方向，并把相邻关节的 z 差映射为前后倾斜。

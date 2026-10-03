@@ -36,6 +36,49 @@ const loading = ref(false)
 const booting = ref(true)
 const evaluating = ref(false)
 const errorMessage = ref('')
+const serviceRetrying = ref(false)
+const sessionStartFailed = ref(false)
+const sessionScenarioId = ref(null)
+// 错误提示独立于会话状态；自动收起不会让失败的会话看起来已恢复。
+const ERROR_TOAST_DURATION = 7000
+let errorToastTimer = null
+let errorToastRemaining = ERROR_TOAST_DURATION
+let errorToastStartedAt = 0
+const errorToastPauseReasons = new Set()
+
+function clearErrorToastTimer() {
+  window.clearTimeout(errorToastTimer)
+  errorToastTimer = null
+}
+
+function dismissErrorToast() {
+  clearErrorToastTimer()
+  errorMessage.value = ''
+}
+
+function resumeErrorToast(reason) {
+  errorToastPauseReasons.delete(reason)
+  if (!errorMessage.value || errorToastPauseReasons.size || errorToastTimer) return
+  errorToastStartedAt = Date.now()
+  errorToastTimer = window.setTimeout(dismissErrorToast, errorToastRemaining)
+}
+
+function pauseErrorToast(reason) {
+  if (errorToastTimer) errorToastRemaining = Math.max(0, errorToastRemaining - (Date.now() - errorToastStartedAt))
+  clearErrorToastTimer()
+  errorToastPauseReasons.add(reason)
+}
+
+function onErrorToastFocusOut(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) resumeErrorToast('focus')
+}
+
+watch(errorMessage, message => {
+  clearErrorToastTimer()
+  errorToastPauseReasons.clear()
+  errorToastRemaining = ERROR_TOAST_DURATION
+  if (message) resumeErrorToast()
+})
 const report = ref(null)
 const chatPanel = ref(null)
 const composerElement = ref(null)
@@ -115,7 +158,9 @@ const voiceOptions = computed(() => {
 })
 
 const isActive = computed(() => Boolean(sessionId.value) && !report.value)
-const progressLabel = computed(() => report.value
+const progressLabel = computed(() => booting.value ? '正在准备'
+  : !sessionId.value ? '等待连接'
+  : report.value
   ? (isChildScenario.value ? '本次课堂已完成' : '本次实训已完成')
   : (isChildScenario.value ? '课堂进行中' : '实训进行中'))
 const faceMonitoringActive = computed(() => cameraMonitorEnabled.value
@@ -131,30 +176,47 @@ const faceMonitoringStatus = computed(() => {
 const isChildScenario = computed(() => scenario.value.id === 5)
 const teacherInterventionActive = computed(() => isChildScenario.value && childInteractionMode.value === 'TEACHER')
 
-// 统一处理后端返回，避免把接口细节散落在页面逻辑中。
+function waitForRetry(delayMs) {
+  return new Promise(resolve => window.setTimeout(resolve, delayMs))
+}
+
+// 统一处理后端返回，避免把接口细节散落在页面逻辑中。读请求允许短时重试，
+// 创建会话等写请求不自动重放，避免网络抖动造成重复会话。
 async function request(path, options = {}) {
-  let response
-  try {
-    response = await fetch(API_PREFIX + path, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-      ...options
-    })
-  } catch {
-    throw new Error('实训服务暂时不可用，请检查后端服务后重试')
+  const method = String(options.method || 'GET').toUpperCase()
+  const attempts = method === 'GET' ? 3 : 1
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let response
+    try {
+      response = await fetch(API_PREFIX + path, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+      })
+    } catch (error) {
+      // 只重试读取时的网络失败；写操作与业务错误均不得自动重放。
+      if (error instanceof TypeError && attempt < attempts - 1) {
+        await waitForRetry(260 * (attempt + 1))
+        continue
+      }
+      throw new Error('实训服务暂时无法连接，请稍后重试')
+    }
+    if ([502, 503, 504].includes(response.status) && attempt < attempts - 1) {
+      await waitForRetry(260 * (attempt + 1))
+      continue
+    }
+    let payload
+    try {
+      payload = await response.json()
+    } catch {
+      throw new Error('实训服务暂时不可用，请稍后重试')
+    }
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.message || (response.status >= 500
+        ? '实训服务暂时不可用，请稍后重试'
+        : '请求未完成，请稍后重试'))
+    }
+    return payload.data
   }
-  // 网关或本地后端未启动时可能返回空响应，不能把 JSON 解析异常直接
-  // 暴露给路演页面；统一转换成用户可以理解的服务状态提示。
-  const raw = await response.text()
-  let payload = {}
-  try {
-    payload = raw ? JSON.parse(raw) : {}
-  } catch {
-    throw new Error('实训服务暂时不可用，请检查后端服务后重试')
-  }
-  if (!response.ok || !payload.success) {
-    throw new Error(payload.message || '请求失败，请稍后重试')
-  }
-  return payload.data
 }
 
 // 拉取教师端启用的场景目录，学员端只展示允许使用的场景。
@@ -191,18 +253,10 @@ async function startSession() {
   stopVoiceInput()
   releaseTtsAudio()
   window.speechSynthesis?.cancel()
-  sessionId.value = null
-  input.value = ''
   ttsNeedsPlay.value = false
   ttsStatus.value = ''
   avatarPhase.value = 'booting'
   errorMessage.value = ''
-  report.value = null
-  messages.value = []
-  facialEvents.value = []
-  teacherPose.value = []
-  teacherMotionEvents.value = []
-  motionState.value = 'idle'
   if (scenario.value.id !== 5) childInteractionMode.value = 'AI'
   try {
     if (!selectedScenarioId.value) await loadScenarios()
@@ -226,12 +280,29 @@ async function startSession() {
     })
     if (sessionToken !== teacherSpeechSessionToken) return
     sessionId.value = session.id
+    sessionScenarioId.value = currentScenario.id
+    sessionStartFailed.value = false
+    input.value = ''
+    report.value = null
+    messages.value = []
+    facialEvents.value = []
+    teacherPose.value = []
+    teacherMotionEvents.value = []
+    motionState.value = 'idle'
     messages.value.push({
       speaker: 'AVATAR',
       content: avatarGreeting(currentScenario)
     })
   } catch (error) {
-    if (sessionToken === teacherSpeechSessionToken) errorMessage.value = error.message
+    if (sessionToken === teacherSpeechSessionToken) {
+      errorMessage.value = error.message
+      sessionStartFailed.value = !sessionId.value
+      // 重开或切换失败时仍保留原会话及输入，避免用户内容随重试丢失。
+      if (sessionId.value && sessionScenarioId.value) {
+        selectedScenarioId.value = sessionScenarioId.value
+        activeView.value = sessionScenarioId.value === 5 ? 'remote' : 'practice'
+      }
+    }
   } finally {
     if (sessionToken === teacherSpeechSessionToken) {
       booting.value = false
@@ -344,7 +415,7 @@ async function openSessionView(view) {
         || scenarios.value.find(item => item.id !== 5)
     activeView.value = view
     if (!targetScenario) {
-      sessionId.value = null
+      sessionStartFailed.value = !sessionId.value
       errorMessage.value = `当前服务未启用${workspaceTitle.value}场景，请先在教师工作台启用。`
       return
     }
@@ -762,7 +833,19 @@ async function bootPractice() {
     await startSession()
   } catch (error) {
     errorMessage.value = error.message
+    sessionStartFailed.value = true
     booting.value = false
+  }
+}
+
+// 此入口只负责未创建成功的会话，消息/评分错误由原操作恢复，不能新建会话。
+async function retryService() {
+  if (serviceRetrying.value || sessionId.value || !sessionStartFailed.value || sessionBusy.value) return
+  serviceRetrying.value = true
+  try {
+    await startSession()
+  } finally {
+    serviceRetrying.value = false
   }
 }
 
@@ -777,6 +860,7 @@ watch(activeView, async () => {
   observeComposerHeight()
 })
 onUnmounted(() => {
+  clearErrorToastTimer()
   stopVoiceInput()
   releaseTtsAudio()
   composerResizeObserver?.disconnect()
@@ -875,8 +959,9 @@ onUnmounted(() => {
           <h1>{{ scenario.title }}</h1>
         </div>
         <div class="top-actions">
-          <span class="status-pill"><b></b>{{ progressLabel }}</span>
-          <button class="outline-button" @click="startSession">重新开始</button>
+          <span class="status-pill" :class="{ 'is-unavailable': sessionStartFailed && !sessionId }"><b></b>{{ progressLabel }}</span>
+          <button v-if="sessionStartFailed && !sessionId" type="button" class="session-retry-button" :disabled="booting || serviceRetrying" @click="retryService">{{ serviceRetrying ? '连接中…' : '重试连接' }}</button>
+          <button class="outline-button" :disabled="sessionBusy" @click="startSession">重新开始</button>
         </div>
       </header>
 
@@ -886,7 +971,7 @@ onUnmounted(() => {
           <strong>{{ isChildScenario ? '幼儿对话与动作映射' : '数字人实训闭环' }}</strong>
         </div>
         <div class="roadshow-signals" aria-label="系统能力状态">
-          <span class="signal-chip active"><i></i><b>MiniMax TTS</b><em>已连接</em></span>
+          <span class="signal-chip" :class="{ active: ttsVoices.length && !ttsStatus.includes('切换浏览器') }"><i></i><b>MiniMax TTS</b><em>{{ ttsStatus.includes('切换浏览器') ? '浏览器兜底' : ttsVoices.length ? '音色就绪' : booting ? '加载中' : '未就绪' }}</em></span>
           <span class="signal-chip"><i></i><b>{{ isChildScenario ? '动作映射' : 'AI 评估' }}</b><em>本地实时</em></span>
           <span class="signal-chip"><i></i><b>{{ isChildScenario ? '异常记录' : '真人监看' }}</b><em>{{ isChildScenario ? '不扣分' : '可选开启' }}</em></span>
         </div>
@@ -964,7 +1049,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-if="ttsStatus" class="tts-status" aria-live="polite">{{ ttsStatus }}</div>
-          <div v-if="errorMessage" class="error-text" role="alert">{{ errorMessage }}</div>
+
         </div>
 
         <aside class="insight-column">
@@ -1094,4 +1179,18 @@ onUnmounted(() => {
       </template>
     </main>
   </div>
+  <Teleport to="body">
+    <Transition name="service-toast">
+      <div v-if="errorMessage" class="service-toast" role="alert" aria-atomic="true"
+        @mouseenter="pauseErrorToast('hover')" @mouseleave="resumeErrorToast('hover')"
+        @focusin="pauseErrorToast('focus')" @focusout="onErrorToastFocusOut">
+        <span class="service-toast-icon" aria-hidden="true">!</span>
+        <div class="service-toast-copy">
+          <strong>{{ errorMessage }}</strong>
+          <small>{{ sessionStartFailed && !sessionId ? '可在页面顶部重试连接。' : '当前对话已保留，请稍后继续。' }}</small>
+        </div>
+        <button type="button" class="service-toast-dismiss" aria-label="关闭错误提示" @click="dismissErrorToast">×</button>
+      </div>
+    </Transition>
+  </Teleport>
 </template>

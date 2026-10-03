@@ -3,6 +3,15 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  claspTarget,
+  distance3,
+  getPosePoint,
+  mapRelative,
+  midpoint3,
+  solveTwoBone,
+  vectorToObject
+} from '../motion/poseRetargeting.js'
 
 const props = defineProps({
   mode: { type: String, default: '2D' },
@@ -31,6 +40,9 @@ let blinkUntil = 0
 let smoothedPose = []
 let poseLostFrames = 0
 const baseBoneRotations = new Map()
+const baseBoneWorldPositions = new Map()
+const baseBoneWorldDirections = new Map()
+const baseBoneWorldQuaternions = new Map()
 const POSE_BONES = [
   'hips', 'head', 'neck', 'spine', 'chest', 'leftHand', 'rightHand',
   'leftUpperArm', 'leftLowerArm', 'rightUpperArm', 'rightLowerArm',
@@ -46,6 +58,7 @@ const legTrackers = {
   right: { ankle: null, ankleLoss: 0, toe: null, toeLoss: 0 }
 }
 let poseDepthReference = null
+const claspBlendState = { value: 0 }
 
 function createCamera(width, height) {
   const aspect = Math.max(width / Math.max(height, 1), .5)
@@ -109,9 +122,25 @@ function getBone(name) {
 
 function captureBaseBoneRotations() {
   baseBoneRotations.clear()
+  baseBoneWorldPositions.clear()
+  baseBoneWorldDirections.clear()
+  baseBoneWorldQuaternions.clear()
+  vrm?.scene?.updateMatrixWorld(true)
   POSE_BONES.forEach(name => {
     const bone = getBone(name)
-    if (bone) baseBoneRotations.set(name, bone.rotation.clone())
+    if (!bone) return
+    baseBoneRotations.set(name, bone.rotation.clone())
+    const position = new THREE.Vector3()
+    const quaternion = new THREE.Quaternion()
+    bone.getWorldPosition(position)
+    bone.getWorldQuaternion(quaternion)
+    baseBoneWorldPositions.set(name, position)
+    baseBoneWorldQuaternions.set(name, quaternion)
+    const child = bone.children.find(item => item.isBone)
+    const childPosition = new THREE.Vector3()
+    if (child) child.getWorldPosition(childPosition)
+    else childPosition.copy(position).add(new THREE.Vector3(0, -1, 0).applyQuaternion(quaternion))
+    baseBoneWorldDirections.set(name, childPosition.sub(position).normalize())
   })
 }
 
@@ -167,8 +196,8 @@ function smoothTeacherPose() {
 function posePoint(index, pose = smoothedPose, minVisibility = .38) {
   const point = pose?.[index]
   if (!point || (point.visibility ?? 1) < minVisibility) return null
-  // MediaPipe 使用原始摄像头坐标：x 向右、y 向下。数字人面向观众，
-  // 因此左右必须镜像；统一后 11 号左肩会落在数字人的左侧。
+  // MediaPipe 使用原始摄像头坐标：x 向右、y 向下。这里仅把坐标转换成
+  // 数字人使用的镜像屏幕坐标；VRM 的目标骨骼侧在调用处再按场景旋转修正。
   return { x: 1 - point.x, y: 1 - point.y, z: Number(point.z) || 0 }
 }
 
@@ -273,12 +302,12 @@ function resolveLegChain(side, delta, shoulderWidth, pose) {
  * 旋转；否则迈步时会把大腿旋转重复叠加到小腿。z 深度映射到 y 轴只保留
  * 有效关键点和有限幅度，避免用户站立时的深度噪声带来脚底漂移。
  */
-function applyLegChainPose(side, chain, shoulderWidth, alpha) {
+function applyLegChainPose(side, chain, shoulderWidth, alpha, targetSide = vrmTargetSide(side)) {
   if (!chain) return
-  const isLeft = side === 'left'
-  const upperName = isLeft ? 'leftUpperLeg' : 'rightUpperLeg'
-  const lowerName = isLeft ? 'leftLowerLeg' : 'rightLowerLeg'
-  const footName = isLeft ? 'leftFoot' : 'rightFoot'
+  const targetIsLeft = targetSide === 'left'
+  const upperName = targetIsLeft ? 'leftUpperLeg' : 'rightUpperLeg'
+  const lowerName = targetIsLeft ? 'leftLowerLeg' : 'rightLowerLeg'
+  const footName = targetIsLeft ? 'leftFoot' : 'rightFoot'
   const upperBone = getBone(upperName)
   const lowerBone = getBone(lowerName)
   const footBone = getBone(footName)
@@ -342,6 +371,12 @@ function angleDelta(current, rest) {
   return delta
 }
 
+// VRM 场景加载后会绕 Y 轴旋转 180°。源姿态已经按镜像预览坐标处理，
+// 所以这里把源侧映射到相反的 VRM 目标骨骼，保证画面左右和老师预览一致。
+function vrmTargetSide(sourceSide) {
+  return sourceSide === 'left' ? 'right' : 'left'
+}
+
 function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35, alpha, pose) {
   const from = posePoint(start, pose)
   const to = posePoint(end, pose)
@@ -400,18 +435,66 @@ function resolveChestWrist(side, shoulder, elbow, shoulderMid, hipMid, shoulderW
 }
 
 /**
+ * 抱拳/双手合十需要一个共同的手部目标。分别把两只手拉向胸口会让
+ * 前臂停在两侧，无法真正汇聚；这里根据双腕间距和胸口带位置生成共享
+ * handTarget，再交给两侧各自的肩-肘-腕链路解算。
+ */
+function resolveClaspTarget(leftWrist, rightWrist, shoulderMid, hipMid, shoulderWidth) {
+  if (!leftWrist?.point || !rightWrist?.point) {
+    claspBlendState.value *= .82
+    return null
+  }
+  const left = leftWrist.point
+  const right = rightWrist.point
+  const chestY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
+  const midpoint = {
+    x: (left.x + right.x) / 2,
+    y: (left.y + right.y) / 2,
+    z: Math.min(left.z, right.z) - .035
+  }
+  const gap = pointDistance(left, right) / Math.max(shoulderWidth, .08)
+  const centerDistance = Math.hypot(
+    (midpoint.x - shoulderMid.x) / Math.max(shoulderWidth, .08),
+    (midpoint.y - chestY) / Math.max(shoulderWidth, .08)
+  )
+  const gather = THREE.MathUtils.clamp(1 - gap / .68, 0, 1)
+  const chestProximity = THREE.MathUtils.clamp(1 - centerDistance / .72, 0, 1)
+  const vertical = THREE.MathUtils.clamp(1 - Math.abs(midpoint.y - chestY) / Math.max(shoulderWidth * .72, .08), 0, 1)
+  const targetBlend = THREE.MathUtils.clamp(gather * (.62 + chestProximity * .22) * vertical, 0, 1)
+  const previous = claspBlendState.value
+  claspBlendState.value = previous + (targetBlend - previous) * (targetBlend > previous ? .28 : .16)
+  if (claspBlendState.value < .08) return null
+  const pull = claspBlendState.value * .32
+  return {
+    blend: claspBlendState.value,
+    point: {
+      x: THREE.MathUtils.lerp(midpoint.x, shoulderMid.x, pull),
+      y: THREE.MathUtils.lerp(midpoint.y, chestY, pull),
+      z: midpoint.z
+    }
+  }
+}
+
+/**
  * 处理“手在胸前”的特殊姿态。
  *
  * 这类姿态同时具备三个信号：腕部向躯干中心收拢、腕部位于肩髋之间、腕部
  * 相对肩部更靠近摄像头。单独用 x/y 角度会丢掉第三个信号，所以这里使用
  * wrist-elbow-shoulder 的折叠关系，再用 MediaPipe z 映射到 VRM 的局部 y 轴。
  */
-function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid, shoulderWidth, alpha) {
+function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid, shoulderWidth, alpha, targetSide = vrmTargetSide(side), claspTarget = null) {
   if (!shoulder || !elbow || !wristInfo?.point) return
   const wrist = wristInfo.point
+  const target = claspTarget?.point
+    ? {
+        x: THREE.MathUtils.lerp(wrist.x, claspTarget.point.x, claspTarget.blend),
+        y: THREE.MathUtils.lerp(wrist.y, claspTarget.point.y, claspTarget.blend),
+        z: THREE.MathUtils.lerp(wrist.z, claspTarget.point.z, claspTarget.blend)
+      }
+    : wrist
   const horizontalSign = side === 'left' ? 1 : -1
-  const upperName = side === 'left' ? 'leftUpperArm' : 'rightUpperArm'
-  const lowerName = side === 'left' ? 'leftLowerArm' : 'rightLowerArm'
+  const upperName = targetSide === 'left' ? 'leftUpperArm' : 'rightUpperArm'
+  const lowerName = targetSide === 'left' ? 'leftLowerArm' : 'rightLowerArm'
   const upperBase = baseBoneRotations.get(upperName)
   const lowerBase = baseBoneRotations.get(lowerName)
   const upperBone = getBone(upperName)
@@ -419,16 +502,16 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
   if (!upperBase || !lowerBase || !upperBone || !lowerBone) return
 
   const upperAngle = Math.atan2(elbow.y - shoulder.y, elbow.x - shoulder.x)
-  const upperRest = side === 'left' ? Math.PI : 0
+  const upperRest = targetSide === 'left' ? Math.PI : 0
   const upperDelta = THREE.MathUtils.clamp(angleDelta(upperAngle, upperRest) * .84, -1.52, 1.52)
-  const forearmAngle = Math.atan2(wrist.y - elbow.y, wrist.x - elbow.x)
+  const forearmAngle = Math.atan2(target.y - elbow.y, target.x - elbow.x)
   const relative = angleDelta(forearmAngle, upperAngle)
   const lowerDelta = THREE.MathUtils.clamp(relative * .9, -1.85, 1.85)
 
   // wrist 靠近躯干中心的比例。即使腕部被遮挡，resolveChestWrist 的估计点也
   // 会给出稳定的 inward 值，让模型先保持收臂，再等待真实 wrist 恢复。
   const inward = THREE.MathUtils.clamp(
-    ((wrist.x - shoulder.x) * horizontalSign) / Math.max(shoulderWidth, .08),
+    ((target.x - shoulder.x) * horizontalSign) / Math.max(shoulderWidth, .08),
     0,
     1
   )
@@ -437,7 +520,7 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
   // 来判定，可避免双臂自然下垂时被误判为胸前收拢。
   const chestCenterY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
   const vertical = THREE.MathUtils.clamp(
-    1 - Math.abs(wrist.y - chestCenterY) / Math.max(torsoHeight * .42, shoulderWidth * .52),
+    1 - Math.abs(target.y - chestCenterY) / Math.max(torsoHeight * .42, shoulderWidth * .52),
     0,
     1
   )
@@ -448,7 +531,7 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
     (elbow.y - chestCenterY) / Math.max(shoulderWidth, .08)
   )
   const elbowProximity = THREE.MathUtils.clamp(1 - elbowDistance / 1.08, 0, 1)
-  const depthDelta = THREE.MathUtils.clamp((wrist.z - shoulder.z) / .22, -.9, .9)
+  const depthDelta = THREE.MathUtils.clamp((target.z - shoulder.z) / .22, -.9, .9)
   const chestWeight = THREE.MathUtils.clamp(
     proximity * (.35 + inward * .2 + vertical * .25 + elbowProximity * .2) + Math.max(0, -depthDelta) * .2,
     0,
@@ -464,7 +547,7 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
   const upperTarget = upperBase.clone()
   upperTarget.z += upperDelta
   upperTarget.y += depthRotation * (.42 + chestWeight * .28)
-  upperTarget.x += (wrist.y - shoulder.y) * -.08 * chestWeight
+  upperTarget.x += (target.y - shoulder.y) * -.08 * chestWeight
   smoothBoneRotation(upperBone, upperTarget, alpha)
 
   const lowerTarget = lowerBase.clone()
@@ -474,11 +557,175 @@ function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid
   smoothBoneRotation(lowerBone, lowerTarget, alpha)
 }
 
+// ------------------------- VRM 目标关节重定向 -------------------------
+// VRM 的场景根节点会旋转 180°，不能只交换 left/right 名称：每一根骨骼
+// 还必须把世界目标方向变换回它自己的 parent local 空间。这里记录加载后
+// 的真实骨骼轴，按世界空间两骨骼 IK 求解，再一次性 slerp 到 local quaternion。
+function vrmPoint(pose, index, minVisibility = .3) {
+  return getPosePoint(pose, index, minVisibility)
+}
+
+function vrmCenter(pose) {
+  const leftShoulder = vrmPoint(pose, 11)
+  const rightShoulder = vrmPoint(pose, 12)
+  const leftHip = vrmPoint(pose, 23)
+  const rightHip = vrmPoint(pose, 24)
+  if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return null
+  return {
+    leftShoulder,
+    rightShoulder,
+    leftHip,
+    rightHip,
+    shoulder: midpoint3(leftShoulder, rightShoulder),
+    hip: midpoint3(leftHip, rightHip),
+    width: Math.max(distance3(leftShoulder, rightShoulder), .08)
+  }
+}
+
+function worldPosition(bone) {
+  if (!bone) return null
+  const position = new THREE.Vector3()
+  bone.getWorldPosition(position)
+  return position
+}
+
+function screenBonePair(leftName, rightName) {
+  const left = getBone(leftName)
+  const right = getBone(rightName)
+  const leftPosition = worldPosition(left)
+  const rightPosition = worldPosition(right)
+  if (!left || !right || !leftPosition || !rightPosition) return null
+  // 画面左/右以实际场景的 world x 判定，覆盖 VRM0/VRM1 和根节点旋转差异。
+  return leftPosition.x <= rightPosition.x
+    ? { screenLeft: left, screenRight: right, leftPosition, rightPosition }
+    : { screenLeft: right, screenRight: left, leftPosition: rightPosition, rightPosition: leftPosition }
+}
+
+function mapVrmTarget(point, sourceAnchor, modelAnchor, sourceWidth, modelWidth) {
+  const relative = mapRelative(point, sourceAnchor, sourceWidth, modelWidth)
+  if (!relative) return null
+  return new THREE.Vector3(modelAnchor.x + relative.x, modelAnchor.y + relative.y, modelAnchor.z + relative.z)
+}
+
+function aimVrmBone(bone, desiredDirection, name, alpha) {
+  const restDirection = baseBoneWorldDirections.get(name)
+  const restWorldQuaternion = baseBoneWorldQuaternions.get(name)
+  if (!bone || !restDirection || !restWorldQuaternion || desiredDirection.lengthSq() < 1e-8) return
+  const delta = new THREE.Quaternion().setFromUnitVectors(restDirection, desiredDirection.clone().normalize())
+  const targetWorld = delta.multiply(restWorldQuaternion.clone())
+  const parentWorld = new THREE.Quaternion()
+  if (bone.parent) bone.parent.getWorldQuaternion(parentWorld)
+  const targetLocal = parentWorld.invert().multiply(targetWorld)
+  bone.quaternion.slerp(targetLocal, alpha)
+}
+
+function applyVrmChain(upper, lower, upperName, lowerName, start, target, pole, alpha, lengthScale = 1) {
+  if (!upper || !lower || !start || !target) return
+  const baseElbow = baseBoneWorldPositions.get(lowerName)
+  const baseEnd = baseBoneWorldPositions.get(lowerName === 'leftLowerArm' || lowerName === 'rightLowerArm'
+    ? (lowerName.startsWith('left') ? 'leftHand' : 'rightHand')
+    : (lowerName.startsWith('left') ? 'leftFoot' : 'rightFoot'))
+  const upperLength = baseElbow ? start.distanceTo(baseElbow) * lengthScale : .35
+  const lowerLength = baseElbow && baseEnd ? baseElbow.distanceTo(baseEnd) * lengthScale : .32
+  const solved = solveTwoBone(start, target, Math.max(upperLength, .05), Math.max(lowerLength, .05), pole)
+  if (!solved) return
+  aimVrmBone(upper, vectorToObject(solved.upperDirection), upperName, alpha)
+  vrm?.scene?.updateMatrixWorld(true)
+  aimVrmBone(lower, vectorToObject(solved.lowerDirection), lowerName, alpha)
+}
+
+function applyVrmArm(sourceSide, pose, center, sharedTarget, pair, alpha) {
+  const isScreenLeft = sourceSide === 'left'
+  const shoulder = vrmPoint(pose, isScreenLeft ? 11 : 12)
+  const elbow = vrmPoint(pose, isScreenLeft ? 13 : 14, .22)
+  if (!shoulder || !elbow || !pair) return
+  const wrist = vrmPoint(pose, isScreenLeft ? 15 : 16, .18)
+  const targetSource = sharedTarget?.point || wrist || {
+    x: elbow.x + (elbow.x - shoulder.x) * .9,
+    y: elbow.y + (elbow.y - shoulder.y) * .9,
+    z: elbow.z + (elbow.z - shoulder.z) * .9
+  }
+  const upper = isScreenLeft ? pair.screenLeft : pair.screenRight
+  const lower = getBone(isScreenLeft ? (pair.screenLeft === getBone('leftUpperArm') ? 'leftLowerArm' : 'rightLowerArm') : (pair.screenRight === getBone('leftUpperArm') ? 'leftLowerArm' : 'rightLowerArm'))
+  const upperName = upper === getBone('leftUpperArm') ? 'leftUpperArm' : 'rightUpperArm'
+  const lowerName = lower === getBone('leftLowerArm') ? 'leftLowerArm' : 'rightLowerArm'
+  const start = worldPosition(upper)
+  const modelWidth = Math.max(pair.leftPosition.distanceTo(pair.rightPosition), .08)
+  const modelElbow = mapVrmTarget(elbow, shoulder, start, center.width, modelWidth)
+  const target = mapVrmTarget(targetSource, shoulder, start, center.width, modelWidth)
+  if (!start || !modelElbow || !target) return
+  applyVrmChain(upper, lower, upperName, lowerName, start, target, modelElbow.clone().sub(start), alpha)
+}
+
+function applyVrmLeg(sourceSide, pose, center, pair, alpha) {
+  const isScreenLeft = sourceSide === 'left'
+  const hip = vrmPoint(pose, isScreenLeft ? 23 : 24, .28)
+  const knee = vrmPoint(pose, isScreenLeft ? 25 : 26, .24)
+  if (!hip || !knee || !pair) return
+  const ankle = vrmPoint(pose, isScreenLeft ? 27 : 28, .18)
+  const toe = vrmPoint(pose, isScreenLeft ? 31 : 32, .16)
+  const upper = isScreenLeft ? pair.screenLeft : pair.screenRight
+  const upperName = upper === getBone('leftUpperLeg') ? 'leftUpperLeg' : 'rightUpperLeg'
+  const lower = getBone(upperName === 'leftUpperLeg' ? 'leftLowerLeg' : 'rightLowerLeg')
+  const foot = getBone(upperName === 'leftUpperLeg' ? 'leftFoot' : 'rightFoot')
+  const start = worldPosition(upper)
+  const modelWidth = Math.max(pair.leftPosition.distanceTo(pair.rightPosition), .08)
+  const modelKnee = mapVrmTarget(knee, hip, start, center.width, modelWidth)
+  const modelAnkle = mapVrmTarget(ankle || {
+    x: knee.x + (knee.x - hip.x) * .75,
+    y: knee.y + (knee.y - hip.y) * .75,
+    z: knee.z + (knee.z - hip.z) * .25
+  }, hip, start, center.width, modelWidth)
+  if (!start || !modelKnee || !modelAnkle) return
+  applyVrmChain(upper, lower, upperName, upperName === 'leftUpperLeg' ? 'leftLowerLeg' : 'rightLowerLeg', start, modelAnkle, modelKnee.clone().sub(start), alpha)
+  if (toe && foot) {
+    vrm.scene.updateMatrixWorld(true)
+    const anklePosition = worldPosition(lower)
+    if (anklePosition) aimVrmBone(foot, new THREE.Vector3().subVectors(mapVrmTarget(toe, hip, start, center.width, modelWidth), anklePosition), upperName === 'leftUpperLeg' ? 'leftFoot' : 'rightFoot', alpha)
+  }
+}
+
+function applyVrmRetarget(pose, delta = 1 / 60) {
+  const center = vrmCenter(pose)
+  if (!center || !vrm) return false
+  vrm.scene.updateMatrixWorld(true)
+  const arms = screenBonePair('leftUpperArm', 'rightUpperArm')
+  const legs = screenBonePair('leftUpperLeg', 'rightUpperLeg')
+  if (!arms || !legs) return false
+  const leftWrist = vrmPoint(pose, 15, .18)
+  const rightWrist = vrmPoint(pose, 16, .18)
+  const shared = claspTarget(leftWrist, rightWrist, center.shoulder, center.width)
+  const alpha = 1 - Math.exp(-15 * Math.max(delta, .001))
+  applyVrmArm('left', pose, center, shared, arms, alpha)
+  applyVrmArm('right', pose, center, shared, arms, alpha)
+  applyVrmLeg('left', pose, center, legs, alpha)
+  applyVrmLeg('right', pose, center, legs, alpha)
+  const nose = vrmPoint(pose, 0, .25)
+  const spine = getBone('spine')
+  const chest = getBone('chest')
+  const head = getBone('head')
+  const spineBase = baseBoneRotations.get('spine')
+  const chestBase = baseBoneRotations.get('chest')
+  const headBase = baseBoneRotations.get('head')
+  const lean = THREE.MathUtils.clamp((center.shoulder.x - center.hip.x) / center.width * -.22, -.42, .42)
+  const tilt = THREE.MathUtils.clamp(Math.atan2(center.rightShoulder.y - center.leftShoulder.y, center.rightShoulder.x - center.leftShoulder.x), -.55, .55)
+  if (spine && spineBase) smoothBoneRotation(spine, { x: spineBase.x, y: spineBase.y, z: spineBase.z + lean * .55 }, alpha)
+  if (chest && chestBase) smoothBoneRotation(chest, { x: chestBase.x, y: chestBase.y, z: chestBase.z + lean + tilt * .45 }, alpha)
+  if (head && headBase && nose) {
+    const yaw = THREE.MathUtils.clamp((nose.x - center.shoulder.x) / center.width * .48, -.55, .55)
+    const pitch = THREE.MathUtils.clamp((nose.y - center.shoulder.y) / center.width * .34, -.38, .38)
+    smoothBoneRotation(head, { x: headBase.x + pitch, y: headBase.y + yaw, z: headBase.z - tilt * .35 }, alpha)
+  }
+  return true
+}
+
 function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
+  if (props.motionActive && pose.length >= 29 && applyVrmRetarget(pose, delta)) return
   if (!props.motionActive || pose.length < 29 || !vrm) {
     resetLegTrackers()
     poseDepthReference = null
+    claspBlendState.value = 0
     if (props.motionActive && vrm) restoreBonePose(delta)
     if (vrm) {
       vrm.scene.position.x = THREE.MathUtils.lerp(vrm.scene.position.x, baseSceneX, alpha)
@@ -503,6 +750,7 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) {
     resetLegTrackers()
     poseDepthReference = null
+    claspBlendState.value = 0
     return
   }
 
@@ -530,21 +778,23 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   }
 
   // 33 点姿态骨架中：11/12 肩、13/14 肘、15/16 腕、23/24 髋、25/26 膝、27/28 踝。
-  applyLimbRotation('leftUpperArm', 11, 13, Math.PI, .72, 1.35, alpha, pose)
-  applyLimbRotation('leftLowerArm', 13, 15, Math.PI, .72, 1.35, alpha, pose)
-  applyLimbRotation('rightUpperArm', 12, 14, 0, .72, 1.35, alpha, pose)
-  applyLimbRotation('rightLowerArm', 14, 16, 0, .72, 1.35, alpha, pose)
+  // 源 landmark 与 VRM 目标骨骼左右相反，原因是 VRM 场景额外旋转了 180°。
+  applyLimbRotation('rightUpperArm', 11, 13, 0, .72, 1.35, alpha, pose)
+  applyLimbRotation('rightLowerArm', 13, 15, 0, .72, 1.35, alpha, pose)
+  applyLimbRotation('leftUpperArm', 12, 14, Math.PI, .72, 1.35, alpha, pose)
+  applyLimbRotation('leftLowerArm', 14, 16, Math.PI, .72, 1.35, alpha, pose)
   const leftLeg = resolveLegChain('left', delta, shoulderWidth, pose)
   const rightLeg = resolveLegChain('right', delta, shoulderWidth, pose)
-  applyLegChainPose('left', leftLeg, shoulderWidth, alpha)
-  applyLegChainPose('right', rightLeg, shoulderWidth, alpha)
+  applyLegChainPose('left', leftLeg, shoulderWidth, alpha, vrmTargetSide('left'))
+  applyLegChainPose('right', rightLeg, shoulderWidth, alpha, vrmTargetSide('right'))
 
   // 普通抬手继续使用通用骨段角度；腕部向躯干中心收拢时，覆盖为“肩-肘-腕
   // 相对折叠 + 深度”的胸前解算，覆盖双手合十、抱臂和手掌贴胸等动作。
   const leftWrist = resolveChestWrist('left', leftShoulder, leftElbow, shoulderMid, hipMid, shoulderWidth, pose)
   const rightWrist = resolveChestWrist('right', rightShoulder, rightElbow, shoulderMid, hipMid, shoulderWidth, pose)
-  applyChestArmPose('left', leftShoulder, leftElbow, leftWrist, shoulderMid, hipMid, shoulderWidth, alpha)
-  applyChestArmPose('right', rightShoulder, rightElbow, rightWrist, shoulderMid, hipMid, shoulderWidth, alpha)
+  const claspTarget = resolveClaspTarget(leftWrist, rightWrist, shoulderMid, hipMid, shoulderWidth)
+  applyChestArmPose('left', leftShoulder, leftElbow, leftWrist, shoulderMid, hipMid, shoulderWidth, alpha, vrmTargetSide('left'), claspTarget)
+  applyChestArmPose('right', rightShoulder, rightElbow, rightWrist, shoulderMid, hipMid, shoulderWidth, alpha, vrmTargetSide('right'), claspTarget)
 
   // 保留轻微横向位移，让老师左右移动时数字人有位置反馈；位移限幅避免
   // 姿态点瞬时异常把模型拖出卡片。
