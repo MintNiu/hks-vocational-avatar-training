@@ -498,7 +498,9 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const rightElbow = posePoint(14, pose, .28)
   const leftHip = posePoint(23, pose)
   const rightHip = posePoint(24, pose)
-  if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
+  // 鼻尖只用于头部朝向；面部被遮挡时仍然保留肩、髋、四肢映射，
+  // 避免一个关键点丢失导致整个人体动作停在上一帧。
+  if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) {
     resetLegTrackers()
     poseDepthReference = null
     return
@@ -521,7 +523,7 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   )
   if (spine && spineBase) smoothBoneRotation(spine, { x: spineBase.x, y: spineBase.y, z: spineBase.z + lean * .55 }, alpha)
   if (chest && chestBase) smoothBoneRotation(chest, { x: chestBase.x, y: chestBase.y, z: chestBase.z + lean + shoulderTilt * .45 }, alpha)
-  if (head && headBase) {
+  if (head && headBase && nose) {
     const yaw = THREE.MathUtils.clamp((nose.x - shoulderMid.x) / shoulderWidth * .48, -.55, .55)
     const pitch = THREE.MathUtils.clamp((nose.y - shoulderMid.y) / shoulderWidth * .34, -.38, .38)
     smoothBoneRotation(head, { x: headBase.x + pitch, y: headBase.y + yaw, z: headBase.z - shoulderTilt * .35 }, alpha)
@@ -579,7 +581,7 @@ function positiveWave(value) {
 function applyAiMotion(elapsed, delta = 1 / 60) {
   // 姿态连续有效时由老师通道独占骨骼；姿态丢失后允许 AI 待机接管，
   // 避免老师离开镜头时 VRM 停在最后一帧动作上。
-  const requiredPosePoints = [0, 11, 12, 23, 24]
+  const requiredPosePoints = [11, 12, 23, 24]
   const hasTeacherPose = props.motionActive
     && smoothedPose.length >= 29
     && requiredPosePoints.every(index => (smoothedPose[index]?.visibility ?? 0) >= .38)

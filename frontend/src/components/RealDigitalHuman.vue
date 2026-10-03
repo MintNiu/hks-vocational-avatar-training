@@ -659,7 +659,9 @@ function applyMotion(elapsed, delta = 1 / 60) {
   if (props.motionActive && pose.length >= 29) {
     const center = poseCenter(pose)
     const nose = posePoint(0, pose)
-    if (center && nose) {
+    // 鼻尖仅用于头部朝向，面部短时被遮挡时仍继续映射躯干和四肢，
+    // 避免整个人体动作因为一个头部关键点丢失而停住。
+    if (center) {
       const leftUpperAngle = getPoseAngle(11, 13, -Math.PI / 2, pose)
       const rightUpperAngle = getPoseAngle(12, 14, -Math.PI / 2, pose)
       const leftLowerAngle = getRelativeLimbRotation(13, 15, 11, 13, 0, pose)
@@ -686,8 +688,12 @@ function applyMotion(elapsed, delta = 1 / 60) {
       applyLegChain('left', leftLegChain, alpha)
       applyLegChain('right', rightLegChain, alpha)
 
-      const yaw = THREE.MathUtils.clamp((nose.x - center.shoulder.x) / center.shoulderWidth * .52, -.55, .55)
-      const pitch = THREE.MathUtils.clamp((nose.y - center.shoulder.y) / center.shoulderWidth * .34, -.38, .38)
+      const yaw = nose
+        ? THREE.MathUtils.clamp((nose.x - center.shoulder.x) / center.shoulderWidth * .52, -.55, .55)
+        : 0
+      const pitch = nose
+        ? THREE.MathUtils.clamp((nose.y - center.shoulder.y) / center.shoulderWidth * .34, -.38, .38)
+        : 0
       const shoulderTilt = THREE.MathUtils.clamp(
         Math.atan2(center.shoulderRight.y - center.shoulderLeft.y, center.shoulderRight.x - center.shoulderLeft.x),
         -.55,
