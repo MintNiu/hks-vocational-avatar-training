@@ -154,9 +154,9 @@ function smoothTeacherPose() {
   return smoothedPose
 }
 
-function posePoint(index, pose = smoothedPose) {
+function posePoint(index, pose = smoothedPose, minVisibility = .38) {
   const point = pose?.[index]
-  if (!point || (point.visibility ?? 1) < .38) return null
+  if (!point || (point.visibility ?? 1) < minVisibility) return null
   // MediaPipe 使用原始摄像头坐标：x 向右、y 向下。数字人面向观众，
   // 因此左右必须镜像；统一后 11 号左肩会落在数字人的左侧。
   return { x: 1 - point.x, y: 1 - point.y, z: Number(point.z) || 0 }
@@ -187,6 +187,119 @@ function applyLimbRotation(name, start, end, restAngle, scale, limit = 1.35, alp
   smoothBoneRotation(bone, targetRotation, alpha)
 }
 
+/**
+ * MediaPipe 在双手互相遮挡或贴近身体时，腕部 visibility 可能会降到 0.2
+ * 以下。此时仍保留肘部方向，并把缺失的腕部估计到胸前锚点，避免前臂突然
+ * 归零。estimated 只用于降低深度映射的力度，不会把它当作真实关键点上报。
+ */
+function resolveChestWrist(side, shoulder, elbow, shoulderMid, hipMid, shoulderWidth, pose) {
+  const wristIndex = side === 'left' ? 15 : 16
+  const wrist = posePoint(wristIndex, pose, .16)
+  if (wrist) return { point: wrist, estimated: false }
+  if (!shoulder || !elbow || !shoulderMid || !hipMid) return null
+  // 只在肘部本身已经落入胸口带时估算腕部；手臂抬高或伸向镜头时，腕部
+  // 的低置信度不应被误判成“手收在胸前”。
+  const chestY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
+  const elbowVerticalProximity = THREE.MathUtils.clamp(
+    1 - Math.abs(elbow.y - chestY) / Math.max(shoulderWidth * .82, .08),
+    0,
+    1
+  )
+  const elbowHorizontalProximity = THREE.MathUtils.clamp(
+    1 - Math.abs(elbow.x - shoulderMid.x) / Math.max(shoulderWidth * 1.18, .08),
+    0,
+    1
+  )
+  if (elbowVerticalProximity < .18 || elbowHorizontalProximity < .14) return null
+  const horizontalSign = side === 'left' ? 1 : -1
+  const chestAnchor = {
+    x: shoulderMid.x + horizontalSign * shoulderWidth * .08,
+    y: THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42),
+    z: (Number(shoulder.z) + Number(elbow.z)) / 2 - .04
+  }
+  const dx = chestAnchor.x - elbow.x
+  const dy = chestAnchor.y - elbow.y
+  const length = Math.max(pointDistance(shoulder, elbow) * .76, shoulderWidth * .22)
+  const distance = Math.hypot(dx, dy) || 1
+  return {
+    point: {
+      x: elbow.x + dx / distance * length,
+      y: elbow.y + dy / distance * length,
+      z: chestAnchor.z
+    },
+    estimated: true
+  }
+}
+
+/**
+ * 处理“手在胸前”的特殊姿态。
+ *
+ * 这类姿态同时具备三个信号：腕部向躯干中心收拢、腕部位于肩髋之间、腕部
+ * 相对肩部更靠近摄像头。单独用 x/y 角度会丢掉第三个信号，所以这里使用
+ * wrist-elbow-shoulder 的折叠关系，再用 MediaPipe z 映射到 VRM 的局部 y 轴。
+ */
+function applyChestArmPose(side, shoulder, elbow, wristInfo, shoulderMid, hipMid, shoulderWidth, alpha) {
+  if (!shoulder || !elbow || !wristInfo?.point) return
+  const wrist = wristInfo.point
+  const horizontalSign = side === 'left' ? 1 : -1
+  const upperName = side === 'left' ? 'leftUpperArm' : 'rightUpperArm'
+  const lowerName = side === 'left' ? 'leftLowerArm' : 'rightLowerArm'
+  const upperBase = baseBoneRotations.get(upperName)
+  const lowerBase = baseBoneRotations.get(lowerName)
+  const upperBone = getBone(upperName)
+  const lowerBone = getBone(lowerName)
+  if (!upperBase || !lowerBase || !upperBone || !lowerBone) return
+
+  const upperAngle = Math.atan2(elbow.y - shoulder.y, elbow.x - shoulder.x)
+  const upperRest = side === 'left' ? Math.PI : 0
+  const upperDelta = THREE.MathUtils.clamp(angleDelta(upperAngle, upperRest) * .84, -1.52, 1.52)
+  const forearmAngle = Math.atan2(wrist.y - elbow.y, wrist.x - elbow.x)
+  const relative = angleDelta(forearmAngle, upperAngle)
+  const lowerDelta = THREE.MathUtils.clamp(relative * .9, -1.85, 1.85)
+
+  // wrist 靠近躯干中心的比例。即使腕部被遮挡，resolveChestWrist 的估计点也
+  // 会给出稳定的 inward 值，让模型先保持收臂，再等待真实 wrist 恢复。
+  const inward = THREE.MathUtils.clamp(
+    ((shoulder.x - wrist.x) * horizontalSign) / Math.max(shoulderWidth, .08),
+    0,
+    1
+  )
+  const torsoHeight = Math.max(shoulderMid.y - hipMid.y, shoulderWidth * .7)
+  const vertical = THREE.MathUtils.clamp((shoulderMid.y - wrist.y) / torsoHeight, 0, 1)
+  const centerDistance = Math.abs(wrist.x - shoulderMid.x) / Math.max(shoulderWidth, .08)
+  const proximity = THREE.MathUtils.clamp(1 - centerDistance / .82, 0, 1)
+  const chestCenterY = THREE.MathUtils.lerp(shoulderMid.y, hipMid.y, .42)
+  const elbowDistance = Math.hypot(
+    (elbow.x - shoulderMid.x) / Math.max(shoulderWidth, .08),
+    (elbow.y - chestCenterY) / Math.max(shoulderWidth, .08)
+  )
+  const elbowProximity = THREE.MathUtils.clamp(1 - elbowDistance / 1.08, 0, 1)
+  const depthDelta = THREE.MathUtils.clamp((wrist.z - shoulder.z) / .22, -.9, .9)
+  const chestWeight = THREE.MathUtils.clamp(
+    proximity * (.35 + inward * .2 + vertical * .25 + elbowProximity * .2) + Math.max(0, -depthDelta) * .2,
+    0,
+    1
+  )
+  if (chestWeight < .12) return
+
+  // 两侧上臂的水平基准方向相反，因此 y 轴深度修正也需要反向，才能把两只
+  // 手都送到同一个“身体前方”；estimated wrist 只施加 55% 的深度，避免遮挡
+  // 时产生突然的前后跳变。
+  const depthScale = wristInfo.estimated ? .55 : .82
+  const depthRotation = THREE.MathUtils.clamp(-depthDelta * horizontalSign * depthScale, -.58, .58)
+  const upperTarget = upperBase.clone()
+  upperTarget.z += upperDelta
+  upperTarget.y += depthRotation * (.42 + chestWeight * .28)
+  upperTarget.x += (wrist.y - shoulder.y) * -.08 * chestWeight
+  smoothBoneRotation(upperBone, upperTarget, alpha)
+
+  const lowerTarget = lowerBase.clone()
+  lowerTarget.z += lowerDelta
+  lowerTarget.y += depthRotation * (.62 + chestWeight * .2)
+  lowerTarget.x += depthRotation * horizontalSign * .12
+  smoothBoneRotation(lowerBone, lowerTarget, alpha)
+}
+
 function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const alpha = 1 - Math.exp(-14 * Math.max(delta, 0.001))
   if (!props.motionActive || pose.length < 29 || !vrm) {
@@ -203,6 +316,10 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   const nose = posePoint(0, pose)
   const leftShoulder = posePoint(11, pose)
   const rightShoulder = posePoint(12, pose)
+  // 双手贴近胸口时，肘部经常比腕部更容易被遮挡；胸前专用解算使用较低
+  // 的 visibility 门槛，普通抬手仍由通用骨段解算保持原有门槛。
+  const leftElbow = posePoint(13, pose, .28)
+  const rightElbow = posePoint(14, pose, .28)
   const leftHip = posePoint(23, pose)
   const rightHip = posePoint(24, pose)
   if (!nose || !leftShoulder || !rightShoulder || !leftHip || !rightHip) {
@@ -241,6 +358,13 @@ function applyTeacherPose(pose = smoothedPose, delta = 1 / 60) {
   applyLimbRotation('leftLowerLeg', 25, 27, -Math.PI / 2, .55, .95, alpha, pose)
   applyLimbRotation('rightUpperLeg', 24, 26, -Math.PI / 2, .55, .95, alpha, pose)
   applyLimbRotation('rightLowerLeg', 26, 28, -Math.PI / 2, .55, .95, alpha, pose)
+
+  // 普通抬手继续使用通用骨段角度；腕部向躯干中心收拢时，覆盖为“肩-肘-腕
+  // 相对折叠 + 深度”的胸前解算，覆盖双手合十、抱臂和手掌贴胸等动作。
+  const leftWrist = resolveChestWrist('left', leftShoulder, leftElbow, shoulderMid, hipMid, shoulderWidth, pose)
+  const rightWrist = resolveChestWrist('right', rightShoulder, rightElbow, shoulderMid, hipMid, shoulderWidth, pose)
+  applyChestArmPose('left', leftShoulder, leftElbow, leftWrist, shoulderMid, hipMid, shoulderWidth, alpha)
+  applyChestArmPose('right', rightShoulder, rightElbow, rightWrist, shoulderMid, hipMid, shoulderWidth, alpha)
 
   // 保留轻微横向位移，让老师左右移动时数字人有位置反馈；位移限幅避免
   // 姿态点瞬时异常把模型拖出卡片。
