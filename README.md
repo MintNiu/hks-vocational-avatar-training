@@ -189,6 +189,8 @@ MiniMax 音频播放时，浏览器通过 Web Audio API 在本地计算 RMS 音�
 
 幼儿场景数字人卡片提供“AI 动作”和“老师介入”两个状态。2D Vtuber、3D VRM 和真人风格 Three.js 使用三套独立渲染器，均有手臂和腿部动作。AI 动作使用本地动画；老师介入会在独立窗口申请老师摄像头和麦克风，页面分别显示摄像头、麦克风、姿态识别和动作同步状态，MediaPipe 在浏览器本地识别全身关键点并映射到数字人，老师语音经 Web Speech 转写后由 MiniMax TTS 播报。首版先完成本地闭环，视频帧不上传，WebRTC 远程房间作为后续扩展。
 
+MediaPipe Pose 和 Face Mesh 的运行时脚本、WASM 和数据包已随前端发布在 `frontend/public/vendor/mediapipe`，优先本地加载，网络可用但本地资源缺失时才回退到同版本 jsDelivr。资源来自 Apache-2.0 许可的官方 npm 包，来源和版本记录在 `frontend/public/vendor/mediapipe/README.md`，路演不依赖外网即可完成姿态和面部识别。
+
 P6 确权适配器当前使用内容哈希派生的可复现模拟链交易号，作为现场演示和验收证据；接入企业真实区块链或版权存证服务时替换 `CopyrightRegistry` 实现即可。权益结算当前落库为可审计演示台账，不直接触发真实支付。
 
 比赛提交材料模板位于 `submission/`，其中包含五个官方要求的子目录说明；现场验收冒烟脚本为 `scripts/p6-smoke.sh`，脚本会生成演示数据，执行前请确认使用的是测试库。
