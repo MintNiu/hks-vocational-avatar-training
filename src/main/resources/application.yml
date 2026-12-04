@@ -10,7 +10,7 @@ spring:
     password: "${HKS_DB_PASSWORD:}"
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      # 远程数据库可能主动回收长时间空闲连接，连接池需主动保活并及时淘汰旧连接。
+      # 本地演示连接池保持短生命周期，避免开发环境复用失效连接。
       connection-timeout: 10000
       validation-timeout: 5000
       maximum-pool-size: 10
@@ -34,14 +34,17 @@ spring:
 
 server:
   port: 8080
+  # 默认仅允许本机访问，避免开发服务被局域网暴露。
+  address: "${HKS_SERVER_ADDRESS:127.0.0.1}"
 
 app:
   ai:
-    provider: minimax
+    provider: "${HKS_AI_PROVIDER:mock}"
+    # 真实模型地址必须由本机环境显式提供，仓库不保存外部服务地址。
     base-url: "${HKS_MINIMAX_BASE_URL:}"
     api-key: "${HKS_MINIMAX_API_KEY:}"
     model: "${HKS_MINIMAX_MODEL:MiniMax-M2.7}"
-    tts-enabled: "${HKS_MINIMAX_TTS_ENABLED:true}"
+    tts-enabled: "${HKS_MINIMAX_TTS_ENABLED:false}"
     tts-model: "${HKS_MINIMAX_TTS_MODEL:speech-2.8-hd}"
     tts-voice-id: "${HKS_MINIMAX_TTS_VOICE_ID:Chinese (Mandarin)_Warm_Girl}"
     tts-speed: "${HKS_MINIMAX_TTS_SPEED:1}"

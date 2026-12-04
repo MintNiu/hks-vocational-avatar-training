@@ -1,3 +1,5 @@
+知小课 · AI 教育普惠生态作品 - 职训镜：职业数字人 AI 实训与内容生态平台 - 逐梦数字人
+
 # 职业数字人 AI 实训平台
 
 面向线下教培网点的零售导购与客服实训平台，同时覆盖幼儿陪伴聊天。首版闭环为：
@@ -30,7 +32,7 @@
 
 ## 本地启动
 
-1. 数据库默认连接到远程主机 127.0.0.1:3306 的 `vocational_training` 库，表结构和演示场景由 `schema.sql` 初始化。
+1. 数据库默认只连接本机 `127.0.0.1:3306` 的 `vocational_training` 库，表结构和演示场景由 `schema.sql` 初始化；远程地址不会写入仓库。
 2. 启动前设置数据库和 Redis 环境变量：
 
    export HKS_DB_PASSWORD='你的数据库密码'
@@ -38,6 +40,8 @@
    export HKS_REDIS_PASSWORD='你的 Redis 密码'
 
 3. 如需使用真实 MiniMax 模型，设置模型环境变量并启用 `real-ai` profile：
+
+   export HKS_MINIMAX_BASE_URL='本机配置的模型服务地址'
 
    export HKS_MINIMAX_API_KEY='你的 MiniMax API Key'
 
@@ -47,7 +51,7 @@
 
    /Users/mintniu/Documents/05development/maven/apache-maven-3.9.16/bin/mvn spring-boot:run
 
-不启用 `real-ai` 时使用 `MockLlmGateway`，启用后使用 MiniMax OpenAI 兼容接口。
+默认使用本地 `MockLlmGateway`，不会访问外部模型服务；只有同时提供本机环境变量并启用 `real-ai` profile 时才会发起外部模型请求。
 
 5. 启动前端开发服务器：
 
@@ -69,11 +73,11 @@
 
 上传文件默认保存到 ./data/uploads，并按 category 分目录。
 
-Redis 默认连接 127.0.0.1:6379 的 11 号逻辑库。启动前设置：
+Redis 默认只连接本机 `127.0.0.1:6379` 的 11 号逻辑库；如需使用其他环境，必须在本机通过环境变量显式配置。
 
    `HKS_REDIS_DATABASE=11`
 
-MySQL 连接池已经配置连接超时、socket 超时、保活和最大连接寿命，适配远程数据库连接可能被回收的情况。
+后端默认监听 `127.0.0.1`，数据库和 Redis 默认只连接本机服务；外部地址、账号和密钥只允许放在本机未提交的环境变量中。
 
 ## 核心 API
 

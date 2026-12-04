@@ -36,6 +36,9 @@ public class MiniMaxLlmGateway implements LlmGateway {
         if (properties.apiKey() == null || properties.apiKey().isBlank()) {
             throw new IllegalArgumentException("real-ai profile 需要配置 HKS_MINIMAX_API_KEY");
         }
+        if (properties.baseUrl() == null || properties.baseUrl().isBlank()) {
+            throw new IllegalArgumentException("real-ai profile 需要在本机环境变量 HKS_MINIMAX_BASE_URL 中配置模型地址");
+        }
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.restClient = restClientBuilder
